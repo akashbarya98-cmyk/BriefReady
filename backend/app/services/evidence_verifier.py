@@ -1,11 +1,12 @@
 import re
 from datetime import datetime, timezone
-from typing import Protocol, Sequence
+from typing import Literal, Optional, Protocol, Sequence
 from uuid import uuid4
 
 from app.schemas import (
     AmbiguousPhrase,
     BriefDocument,
+    ClientAnswer,
     DeliverableItem,
     EvidenceMatchType,
     MissingDecision,
@@ -285,3 +286,492 @@ def enforce_analysis_authority(
         freelancer_notes="",
         ai_consent_granted=ai_consent_granted,
     )
+
+
+class UpdateRequirementDraftLike(Protocol):
+    id: Optional[str]
+    title: str
+    description: str
+    category: RequirementCategory
+    provenance: ProvenanceStatus
+    evidence_quote: Optional[str]
+    source_answer_id: Optional[str]
+
+
+class UpdateAmbiguousDraftLike(Protocol):
+    id: Optional[str]
+    phrase: str
+    reason: str
+    clarification_needed: str
+    resolved: bool
+
+
+class UpdateDecisionDraftLike(Protocol):
+    id: Optional[str]
+    topic: str
+    details: str
+    impact: PriorityLevel
+    provenance: Literal["to_be_confirmed", "client_confirmed", "freelancer_proposed"]
+    source_answer_id: Optional[str]
+    resolution_note: Optional[str]
+
+
+class UpdateDeliverableDraftLike(Protocol):
+    id: Optional[str]
+    title: str
+    description: str
+    provenance: ProvenanceStatus
+    evidence_quote: Optional[str]
+    source_answer_id: Optional[str]
+
+
+class UpdateQuestionDraftLike(Protocol):
+    id: Optional[str]
+    question: str
+    why_it_matters: str
+    priority: PriorityLevel
+    related_topic: str
+    answered: bool
+
+
+class UpdateDraftLike(Protocol):
+    project_title: str
+    project_summary: str
+    requirements: Sequence[UpdateRequirementDraftLike]
+    ambiguous_phrases: Sequence[UpdateAmbiguousDraftLike]
+    missing_decisions: Sequence[UpdateDecisionDraftLike]
+    deliverables: Sequence[UpdateDeliverableDraftLike]
+    questions: Sequence[UpdateQuestionDraftLike]
+
+
+def _next_unique_id(prefix: str, candidate: Optional[str], used_ids: set[str]) -> str:
+    if candidate and candidate not in used_ids:
+        used_ids.add(candidate)
+        return candidate
+    idx = 1
+    while f"{prefix}-{idx}" in used_ids:
+        idx += 1
+    new_id = f"{prefix}-{idx}"
+    used_ids.add(new_id)
+    return new_id
+
+
+def enforce_update_authority(
+    draft: UpdateDraftLike,
+    current_brief: BriefDocument,
+    ai_consent_granted: bool,
+) -> tuple[BriefDocument, list[str]]:
+    """Enforce attestation, immutability, manual-edit preservation, and provenance authority."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    original_request = current_brief.original_request
+
+    attested_map: dict[str, ClientAnswer] = {
+        ans.id: ans
+        for ans in current_brief.client_answers
+        if ans.attested_by_freelancer and ans.answer_text.strip()
+    }
+    answered_question_ids: set[str] = {
+        ans.question_id
+        for ans in current_brief.client_answers
+        if ans.question_id and ans.answer_text.strip()
+    }
+
+    downgraded_count = 0
+
+    # 1. Requirements: preserve manual edits and freelancer_proposed items untouched
+    preserved_reqs: list[RequirementItem] = [
+        r
+        for r in current_brief.requirements
+        if r.is_manually_edited or r.provenance == ProvenanceStatus.freelancer_proposed
+    ]
+    used_req_ids = {r.id for r in preserved_reqs}
+    preserved_req_titles = {normalize_text(r.title) for r in preserved_reqs}
+
+    updated_reqs: list[RequirementItem] = list(preserved_reqs)
+    for req in draft.requirements:
+        if (req.id and req.id in used_req_ids) or (
+            normalize_text(req.title) in preserved_req_titles
+        ):
+            continue
+
+        req_id = _next_unique_id("req", req.id, used_req_ids)
+        raw_prov = ProvenanceStatus(req.provenance)
+
+        if raw_prov == ProvenanceStatus.client_confirmed:
+            ans = attested_map.get(req.source_answer_id) if req.source_answer_id else None
+            if ans is not None:
+                match_type, verified_quote = verify_quote_in_source(
+                    req.evidence_quote, ans.answer_text
+                )
+                if match_type != EvidenceMatchType.none and verified_quote is not None:
+                    updated_reqs.append(
+                        RequirementItem(
+                            id=req_id,
+                            title=req.title,
+                            description=req.description,
+                            category=req.category,
+                            provenance=ProvenanceStatus.client_confirmed,
+                            evidence_quote=verified_quote,
+                            evidence_match_type=EvidenceMatchType.attested_answer,
+                            attestation_note=(
+                                f"Attested by freelancer ({ans.source_channel}, "
+                                f"{ans.attested_at[:10]})"
+                            ),
+                            source_answer_id=ans.id,
+                            downgrade_reason=None,
+                        )
+                    )
+                    continue
+
+            downgraded_count += 1
+            updated_reqs.append(
+                RequirementItem(
+                    id=req_id,
+                    title=req.title,
+                    description=req.description,
+                    category=req.category,
+                    provenance=ProvenanceStatus.ai_suggestion,
+                    evidence_quote=None,
+                    evidence_match_type=EvidenceMatchType.none,
+                    attestation_note=None,
+                    source_answer_id=None,
+                    downgrade_reason=(
+                        "Downgraded from client_confirmed: missing attested source_answer_id "
+                        "or quote not found in attested answer."
+                    ),
+                )
+            )
+        elif raw_prov == ProvenanceStatus.client_stated:
+            match_type, verified_quote = verify_quote_in_source(
+                req.evidence_quote, original_request
+            )
+            if match_type != EvidenceMatchType.none and verified_quote is not None:
+                updated_reqs.append(
+                    RequirementItem(
+                        id=req_id,
+                        title=req.title,
+                        description=req.description,
+                        category=req.category,
+                        provenance=ProvenanceStatus.client_stated,
+                        evidence_quote=verified_quote,
+                        evidence_match_type=match_type,
+                        downgrade_reason=None,
+                    )
+                )
+            else:
+                downgraded_count += 1
+                updated_reqs.append(
+                    RequirementItem(
+                        id=req_id,
+                        title=req.title,
+                        description=req.description,
+                        category=req.category,
+                        provenance=ProvenanceStatus.ai_suggestion,
+                        evidence_quote=None,
+                        evidence_match_type=EvidenceMatchType.none,
+                        downgrade_reason=(
+                            "Downgraded from client_stated: claimed evidence quote was "
+                            "missing or could not be verified in the original request."
+                        ),
+                    )
+                )
+        elif raw_prov == ProvenanceStatus.freelancer_proposed:
+            downgraded_count += 1
+            updated_reqs.append(
+                RequirementItem(
+                    id=req_id,
+                    title=req.title,
+                    description=req.description,
+                    category=req.category,
+                    provenance=ProvenanceStatus.ai_suggestion,
+                    evidence_quote=None,
+                    evidence_match_type=EvidenceMatchType.none,
+                    downgrade_reason=(
+                        "Downgraded from freelancer_proposed: AI cannot assign "
+                        "freelancer_proposed."
+                    ),
+                )
+            )
+        else:
+            updated_reqs.append(
+                RequirementItem(
+                    id=req_id,
+                    title=req.title,
+                    description=req.description,
+                    category=req.category,
+                    provenance=raw_prov,
+                    evidence_quote=None,
+                    evidence_match_type=EvidenceMatchType.none,
+                    downgrade_reason=None,
+                )
+            )
+
+    # 2. Ambiguous phrases: preserve verified existing phrases and allow resolved=True
+    draft_amb_resolved_by_norm = {
+        normalize_text(a.phrase): a.resolved for a in draft.ambiguous_phrases
+    }
+    updated_ambiguous: list[AmbiguousPhrase] = []
+    used_amb_ids: set[str] = set()
+    seen_amb_norms: set[str] = set()
+
+    for existing_amb in current_brief.ambiguous_phrases:
+        match_type, verified_quote = verify_quote_in_source(
+            existing_amb.phrase, original_request
+        )
+        if match_type != EvidenceMatchType.none and verified_quote is not None:
+            norm_phrase = normalize_text(verified_quote)
+            seen_amb_norms.add(norm_phrase)
+            used_amb_ids.add(existing_amb.id)
+            is_resolved = existing_amb.resolved or (
+                bool(attested_map) and draft_amb_resolved_by_norm.get(norm_phrase, False)
+            )
+            updated_ambiguous.append(
+                AmbiguousPhrase(
+                    id=existing_amb.id,
+                    phrase=verified_quote,
+                    reason=existing_amb.reason,
+                    clarification_needed=existing_amb.clarification_needed,
+                    resolved=is_resolved,
+                )
+            )
+
+    for amb in draft.ambiguous_phrases:
+        match_type, verified_quote = verify_quote_in_source(amb.phrase, original_request)
+        if match_type != EvidenceMatchType.none and verified_quote is not None:
+            norm_phrase = normalize_text(verified_quote)
+            if norm_phrase in seen_amb_norms:
+                continue
+            seen_amb_norms.add(norm_phrase)
+            amb_id = _next_unique_id("amb", amb.id, used_amb_ids)
+            updated_ambiguous.append(
+                AmbiguousPhrase(
+                    id=amb_id,
+                    phrase=verified_quote,
+                    reason=amb.reason,
+                    clarification_needed=amb.clarification_needed,
+                    resolved=bool(attested_map) and amb.resolved,
+                )
+            )
+
+    # 3. Missing decisions: preserve freelancer_proposed, verify client_confirmed
+    preserved_decs: list[MissingDecision] = [
+        d for d in current_brief.missing_decisions if d.provenance == "freelancer_proposed"
+    ]
+    used_dec_ids = {d.id for d in preserved_decs}
+    preserved_dec_topics = {normalize_text(d.topic) for d in preserved_decs}
+
+    updated_decisions: list[MissingDecision] = list(preserved_decs)
+    for dec in draft.missing_decisions:
+        if (dec.id and dec.id in used_dec_ids) or (
+            normalize_text(dec.topic) in preserved_dec_topics
+        ):
+            continue
+        dec_id = _next_unique_id("dec", dec.id, used_dec_ids)
+        if (
+            dec.provenance == "client_confirmed"
+            and dec.source_answer_id in attested_map
+            and dec.resolution_note
+            and dec.resolution_note.strip()
+        ):
+            updated_decisions.append(
+                MissingDecision(
+                    id=dec_id,
+                    topic=dec.topic,
+                    details=dec.details,
+                    impact=dec.impact,
+                    provenance="client_confirmed",
+                    resolution_note=dec.resolution_note.strip(),
+                )
+            )
+        else:
+            updated_decisions.append(
+                MissingDecision(
+                    id=dec_id,
+                    topic=dec.topic,
+                    details=dec.details,
+                    impact=dec.impact,
+                    provenance="to_be_confirmed",
+                    resolution_note=None,
+                )
+            )
+
+    # 4. Deliverables: preserve manual edits and freelancer_proposed items untouched
+    preserved_delivs: list[DeliverableItem] = [
+        d
+        for d in current_brief.deliverables
+        if d.is_manually_edited or d.provenance == ProvenanceStatus.freelancer_proposed
+    ]
+    used_del_ids = {d.id for d in preserved_delivs}
+    preserved_del_titles = {normalize_text(d.title) for d in preserved_delivs}
+
+    updated_deliverables: list[DeliverableItem] = list(preserved_delivs)
+    for deliv in draft.deliverables:
+        if (deliv.id and deliv.id in used_del_ids) or (
+            normalize_text(deliv.title) in preserved_del_titles
+        ):
+            continue
+
+        del_id = _next_unique_id("del", deliv.id, used_del_ids)
+        raw_prov = ProvenanceStatus(deliv.provenance)
+
+        if raw_prov == ProvenanceStatus.client_confirmed:
+            ans = (
+                attested_map.get(deliv.source_answer_id)
+                if deliv.source_answer_id
+                else None
+            )
+            if ans is not None:
+                match_type, verified_quote = verify_quote_in_source(
+                    deliv.evidence_quote, ans.answer_text
+                )
+                if match_type != EvidenceMatchType.none and verified_quote is not None:
+                    updated_deliverables.append(
+                        DeliverableItem(
+                            id=del_id,
+                            title=deliv.title,
+                            description=deliv.description,
+                            provenance=ProvenanceStatus.client_confirmed,
+                            evidence_quote=verified_quote,
+                            included=True,
+                            is_manually_edited=False,
+                        )
+                    )
+                    continue
+            downgraded_count += 1
+        elif raw_prov == ProvenanceStatus.client_stated:
+            match_type, verified_quote = verify_quote_in_source(
+                deliv.evidence_quote, original_request
+            )
+            if match_type != EvidenceMatchType.none and verified_quote is not None:
+                updated_deliverables.append(
+                    DeliverableItem(
+                        id=del_id,
+                        title=deliv.title,
+                        description=deliv.description,
+                        provenance=ProvenanceStatus.client_stated,
+                        evidence_quote=verified_quote,
+                        included=True,
+                        is_manually_edited=False,
+                    )
+                )
+                continue
+            downgraded_count += 1
+        elif raw_prov == ProvenanceStatus.freelancer_proposed:
+            downgraded_count += 1
+
+        updated_deliverables.append(
+            DeliverableItem(
+                id=del_id,
+                title=deliv.title,
+                description=deliv.description,
+                provenance=ProvenanceStatus.ai_suggestion,
+                evidence_quote=None,
+                included=True,
+                is_manually_edited=False,
+            )
+        )
+
+    # 5. Questions: retain existing, mark answered, add new follow-ups, sort unanswered first
+    combined_questions: list[ClarificationQuestion] = []
+    used_q_ids: set[str] = set()
+    seen_q_norms: set[str] = set()
+
+    for q in current_brief.questions:
+        used_q_ids.add(q.id)
+        seen_q_norms.add(normalize_text(q.question))
+        is_answered = q.answered or (q.id in answered_question_ids)
+        combined_questions.append(
+            ClarificationQuestion(
+                id=q.id,
+                question=q.question,
+                why_it_matters=q.why_it_matters,
+                priority=q.priority,
+                priority_rank=q.priority_rank,
+                related_topic=q.related_topic,
+                answered=is_answered,
+            )
+        )
+
+    for q_draft in draft.questions:
+        norm_q = normalize_text(q_draft.question)
+        if (q_draft.id and q_draft.id in used_q_ids) or (norm_q in seen_q_norms):
+            continue
+        seen_q_norms.add(norm_q)
+        q_id = _next_unique_id("q", q_draft.id, used_q_ids)
+        combined_questions.append(
+            ClarificationQuestion(
+                id=q_id,
+                question=q_draft.question,
+                why_it_matters=q_draft.why_it_matters,
+                priority=q_draft.priority,
+                priority_rank=0,
+                related_topic=q_draft.related_topic,
+                answered=q_id in answered_question_ids,
+            )
+        )
+
+    sorted_questions = sorted(
+        combined_questions,
+        key=lambda q: (1 if q.answered else 0, _PRIORITY_ORDER.get(q.priority, 99)),
+    )
+    ranked_questions = [
+        ClarificationQuestion(
+            id=q.id,
+            question=q.question,
+            why_it_matters=q.why_it_matters,
+            priority=q.priority,
+            priority_rank=rank,
+            related_topic=q.related_topic,
+            answered=q.answered,
+        )
+        for rank, q in enumerate(sorted_questions, start=1)
+    ]
+
+    updated_brief = BriefDocument(
+        id=current_brief.id,
+        created_at=current_brief.created_at,
+        updated_at=now_iso,
+        project_title=draft.project_title,
+        project_summary=draft.project_summary,
+        original_request=current_brief.original_request,
+        requirements=updated_reqs,
+        ambiguous_phrases=updated_ambiguous,
+        missing_decisions=updated_decisions,
+        deliverables=updated_deliverables,
+        questions=ranked_questions,
+        client_answers=current_brief.client_answers,
+        freelancer_notes=current_brief.freelancer_notes,
+        ai_consent_granted=ai_consent_granted,
+    )
+
+    prev_confirmed_reqs = sum(
+        1 for r in current_brief.requirements if r.provenance == ProvenanceStatus.client_confirmed
+    )
+    new_confirmed_reqs = sum(
+        1 for r in updated_reqs if r.provenance == ProvenanceStatus.client_confirmed
+    )
+    newly_confirmed = max(0, new_confirmed_reqs - prev_confirmed_reqs)
+    resolved_decisions = sum(
+        1 for d in updated_decisions if d.provenance != "to_be_confirmed"
+    )
+    open_decisions = sum(
+        1 for d in updated_decisions if d.provenance == "to_be_confirmed"
+    )
+    resolved_ambiguous = sum(1 for a in updated_ambiguous if a.resolved)
+    preserved_total = len(preserved_reqs) + len(preserved_delivs) + len(preserved_decs)
+
+    changes_summary: list[str] = [
+        f"{newly_confirmed} requirement(s) newly confirmed via attested answers ({new_confirmed_reqs} total confirmed).",
+        f"Missing decisions: {resolved_decisions} resolved, {open_decisions} still To be confirmed.",
+        f"Ambiguous phrases resolved: {resolved_ambiguous} of {len(updated_ambiguous)}.",
+    ]
+    if preserved_total > 0:
+        changes_summary.append(
+            f"{preserved_total} manually edited or freelancer-proposed item(s) preserved untouched."
+        )
+    if downgraded_count > 0:
+        changes_summary.append(
+            f"{downgraded_count} unsupported AI claim(s) downgraded to AI Suggestion."
+        )
+
+    return updated_brief, changes_summary

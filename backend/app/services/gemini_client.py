@@ -1,5 +1,5 @@
 import json
-from typing import Optional
+from typing import Literal, Optional, TypeVar
 
 from fastapi import HTTPException, status
 from google import genai
@@ -9,10 +9,14 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.config import GEMINI_API_KEY, GEMINI_MODEL, is_gemini_configured
 from app.schemas import (
+    BriefDocument,
+    ClientAnswer,
     PriorityLevel,
     ProvenanceStatus,
     RequirementCategory,
 )
+
+T = TypeVar("T", bound=BaseModel)
 
 
 class LLMRequirementDraft(BaseModel):
@@ -59,6 +63,64 @@ class LLMAnalysisDraft(BaseModel):
     questions: list[LLMQuestionDraft] = Field(default_factory=list)
 
 
+class LLMUpdateRequirementDraft(BaseModel):
+    id: Optional[str] = None
+    title: str
+    description: str
+    category: RequirementCategory
+    provenance: ProvenanceStatus
+    evidence_quote: Optional[str] = None
+    source_answer_id: Optional[str] = None
+
+
+class LLMUpdateAmbiguousDraft(BaseModel):
+    id: Optional[str] = None
+    phrase: str
+    reason: str
+    clarification_needed: str
+    resolved: bool = False
+
+
+class LLMUpdateDecisionDraft(BaseModel):
+    id: Optional[str] = None
+    topic: str
+    details: str
+    impact: PriorityLevel
+    provenance: Literal["to_be_confirmed", "client_confirmed", "freelancer_proposed"] = (
+        "to_be_confirmed"
+    )
+    source_answer_id: Optional[str] = None
+    resolution_note: Optional[str] = None
+
+
+class LLMUpdateDeliverableDraft(BaseModel):
+    id: Optional[str] = None
+    title: str
+    description: str
+    provenance: ProvenanceStatus
+    evidence_quote: Optional[str] = None
+    source_answer_id: Optional[str] = None
+
+
+class LLMUpdateQuestionDraft(BaseModel):
+    id: Optional[str] = None
+    question: str
+    why_it_matters: str
+    priority: PriorityLevel
+    related_topic: str
+    answered: bool = False
+
+
+class LLMUpdateDraft(BaseModel):
+    project_title: str
+    project_summary: str
+    requirements: list[LLMUpdateRequirementDraft] = Field(default_factory=list)
+    ambiguous_phrases: list[LLMUpdateAmbiguousDraft] = Field(default_factory=list)
+    missing_decisions: list[LLMUpdateDecisionDraft] = Field(default_factory=list)
+    deliverables: list[LLMUpdateDeliverableDraft] = Field(default_factory=list)
+    questions: list[LLMUpdateQuestionDraft] = Field(default_factory=list)
+
+
 _SYSTEM_INSTRUCTION = """You are a senior freelance web & software scoping analyst.
 Your job is to turn a raw, unstructured client request into a structured, factual scoping draft.
 
@@ -81,9 +143,29 @@ STRICT RULES:
    - Keep "project_summary" strictly factual to what was stated, explicitly noting key gaps rather than inventing them.
 """
 
+_UPDATE_SYSTEM_INSTRUCTION = """You are a senior freelance web & software scoping analyst updating an existing project brief after receiving freelancer-attested client answers.
 
-def generate_analysis_draft(original_request: str) -> LLMAnalysisDraft:
-    """Call Gemini structured output to produce an initial scoping draft."""
+STRICT RULES:
+1. Grounding & Provenance:
+   - Use ONLY facts from the immutable "original_request" (for "client_stated" items) and the provided attested "client_answers" (for "client_confirmed" items).
+   - Whenever you mark a requirement or deliverable as "client_confirmed", you MUST set "source_answer_id" to the exact ID of the attested client answer and copy an exact verbatim "evidence_quote" character-for-character from that answer's "answer_text".
+   - Never emit "freelancer_proposed" on any new or AI-updated item.
+   - Never invent missing facts, budgets, timelines, or technical details.
+2. Resolving Gaps:
+   - Resolve "missing_decisions" (set provenance="client_confirmed", "source_answer_id", and "resolution_note") ONLY when directly answered by an attested client answer; leave anything still unanswered as "to_be_confirmed".
+   - Set "resolved": true on "ambiguous_phrases" ONLY when directly clarified by an attested client answer; otherwise keep "resolved": false.
+3. Stability & New Items:
+   - Keep existing item IDs stable where items correspond to previous items.
+   - Add clean new requirements, deliverables, or follow-up questions only when attested answers introduce new confirmed scope or expose a new gap.
+"""
+
+
+def _call_gemini_structured(
+    contents: str,
+    system_instruction: str,
+    response_schema: type[T],
+) -> T:
+    """Call Gemini structured output with consistent error handling."""
     if not is_gemini_configured():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -94,11 +176,11 @@ def generate_analysis_draft(original_request: str) -> LLMAnalysisDraft:
         client = genai.Client(api_key=GEMINI_API_KEY)
         response = client.models.generate_content(
             model=GEMINI_MODEL,
-            contents=f"Analyze the following raw client request:\n\n{original_request}",
+            contents=contents,
             config=types.GenerateContentConfig(
-                system_instruction=_SYSTEM_INSTRUCTION,
+                system_instruction=system_instruction,
                 response_mime_type="application/json",
-                response_schema=LLMAnalysisDraft,
+                response_schema=response_schema,
                 temperature=0.2,
             ),
         )
@@ -120,7 +202,7 @@ def generate_analysis_draft(original_request: str) -> LLMAnalysisDraft:
         ) from exc
 
     parsed = getattr(response, "parsed", None)
-    if isinstance(parsed, LLMAnalysisDraft):
+    if isinstance(parsed, response_schema):
         return parsed
 
     raw_text = getattr(response, "text", None)
@@ -131,9 +213,55 @@ def generate_analysis_draft(original_request: str) -> LLMAnalysisDraft:
         )
 
     try:
-        return LLMAnalysisDraft.model_validate_json(raw_text)
+        return response_schema.model_validate_json(raw_text)
     except (ValidationError, json.JSONDecodeError) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Gemini API returned invalid structured JSON.",
         ) from exc
+
+
+def generate_analysis_draft(original_request: str) -> LLMAnalysisDraft:
+    """Call Gemini structured output to produce an initial scoping draft."""
+    return _call_gemini_structured(
+        contents=f"Analyze the following raw client request:\n\n{original_request}",
+        system_instruction=_SYSTEM_INSTRUCTION,
+        response_schema=LLMAnalysisDraft,
+    )
+
+
+def generate_update_draft(
+    current_brief: BriefDocument,
+    attested_answers: list[ClientAnswer],
+) -> LLMUpdateDraft:
+    """Call Gemini structured output to update a brief using attested client answers."""
+    payload = {
+        "original_request": current_brief.original_request,
+        "current_brief": {
+            "project_title": current_brief.project_title,
+            "project_summary": current_brief.project_summary,
+            "requirements": [r.model_dump() for r in current_brief.requirements],
+            "ambiguous_phrases": [a.model_dump() for a in current_brief.ambiguous_phrases],
+            "missing_decisions": [d.model_dump() for d in current_brief.missing_decisions],
+            "deliverables": [d.model_dump() for d in current_brief.deliverables],
+            "questions": [q.model_dump() for q in current_brief.questions],
+        },
+        "attested_client_answers": [
+            {
+                "id": ans.id,
+                "question_id": ans.question_id,
+                "question_text": ans.question_text,
+                "answer_text": ans.answer_text,
+                "source_channel": ans.source_channel,
+            }
+            for ans in attested_answers
+        ],
+    }
+    return _call_gemini_structured(
+        contents=(
+            "Update the scoping brief using the original request and attested client answers:\n\n"
+            + json.dumps(payload, ensure_ascii=False, indent=2)
+        ),
+        system_instruction=_UPDATE_SYSTEM_INSTRUCTION,
+        response_schema=LLMUpdateDraft,
+    )

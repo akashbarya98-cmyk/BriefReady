@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import ALLOWED_ORIGINS, GEMINI_MODEL, is_gemini_configured
@@ -10,6 +10,7 @@ from app.schemas import (
     UpdateBriefResponse,
 )
 from app.services.analyze_pipeline import run_analyze_pipeline
+from app.services.update_pipeline import run_update_pipeline
 
 app = FastAPI(title="BriefReady API")
 
@@ -39,7 +40,4 @@ def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
 
 @app.post("/update", response_model=UpdateBriefResponse)
 def update_brief(payload: UpdateBriefRequest) -> UpdateBriefResponse:
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Not implemented yet",
-    )
+    return run_update_pipeline(payload)
