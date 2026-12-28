@@ -1,5 +1,5 @@
 import json
-import time
+import logging
 from typing import Literal, Optional, TypeVar
 
 from fastapi import HTTPException, status
@@ -8,7 +8,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import BaseModel, Field, ValidationError
 
-from app.config import GEMINI_API_KEY, GEMINI_MODEL, is_gemini_configured
+from app.config import GEMINI_API_KEY, get_model_chain, is_gemini_configured
 from app.schemas import (
     AmbiguityType,
     BriefDocument,
@@ -18,6 +18,8 @@ from app.schemas import (
     RequirementCategory,
     RequirementStatus,
 )
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -179,12 +181,22 @@ STRICT RULES:
 """
 
 
+def _is_fallback_eligible(exc: genai_errors.APIError) -> tuple[bool, bool]:
+    """Return (should_fallback, is_quota_error) for an APIError."""
+    code = getattr(exc, "code", None)
+    upper_msg = str(exc).upper()
+    is_quota = code == 429 or "RESOURCE_EXHAUSTED" in upper_msg
+    is_not_found = code == 404 or "NOT_FOUND" in upper_msg
+    is_overloaded = code in (500, 503) or "UNAVAILABLE" in upper_msg
+    return (is_quota or is_not_found or is_overloaded), is_quota
+
+
 def _call_gemini_structured(
     contents: str,
     system_instruction: str,
     response_schema: type[T],
 ) -> T:
-    """Call Gemini structured output with consistent error handling."""
+    """Call Gemini structured output with automatic model-chain fallback."""
     if not is_gemini_configured():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -192,13 +204,14 @@ def _call_gemini_structured(
         )
 
     client = genai.Client(api_key=GEMINI_API_KEY)
-    last_exc: Exception | None = None
+    model_chain = get_model_chain()
+    saw_quota_error = False
     response = None
 
-    for attempt in range(3):
+    for model_name in model_chain:
         try:
             response = client.models.generate_content(
-                model=GEMINI_MODEL,
+                model=model_name,
                 contents=contents,
                 config=types.GenerateContentConfig(
                     system_instruction=system_instruction,
@@ -207,24 +220,19 @@ def _call_gemini_structured(
                     temperature=0.2,
                 ),
             )
-            last_exc = None
             break
         except genai_errors.APIError as exc:
-            last_exc = exc
             code = getattr(exc, "code", None)
-            if code in (500, 503) and attempt < 2:
-                time.sleep(1.5 * (attempt + 1))
+            should_fallback, is_quota = _is_fallback_eligible(exc)
+            if is_quota:
+                saw_quota_error = True
+            if should_fallback:
+                logger.warning(
+                    "Gemini model '%s' unavailable (status=%s); falling back to next model.",
+                    model_name,
+                    code or "unknown",
+                )
                 continue
-            if code == 429:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Gemini API rate limit exceeded. Please wait and try again.",
-                ) from exc
-            if code == 503:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Gemini model is temporarily experiencing high demand. Please retry in a few seconds.",
-                ) from exc
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Gemini API request failed (status {code or 'unknown'}).",
@@ -235,11 +243,16 @@ def _call_gemini_structured(
                 detail="Failed to communicate with Gemini API.",
             ) from exc
 
-    if response is None and last_exc is not None:
+    if response is None:
+        if saw_quota_error:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="AI analysis quota is temporarily busy across available models. Please wait a moment and try again.",
+            )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Failed to communicate with Gemini API.",
-        ) from last_exc
+            detail="All configured Gemini models failed to respond. Please try again.",
+        )
 
     parsed = getattr(response, "parsed", None)
     if isinstance(parsed, response_schema):

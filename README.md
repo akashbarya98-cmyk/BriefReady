@@ -113,7 +113,8 @@ npm run build
 
 ### Backend (`backend/.env`)
 - `GEMINI_API_KEY`: Google Gemini API key from Google AI Studio.
-- `GEMINI_MODEL`: Model ID (default: `gemini-2.5-flash`).
+- `GEMINI_MODEL`: Primary model ID (default: `gemini-3.5-flash`).
+- `GEMINI_FALLBACK_MODELS`: Comma-separated fallback model IDs tried automatically on `429`/`404`/`503` errors (default: `gemini-3.5-flash-lite,gemini-2.5-flash-lite`).
 - `ALLOWED_ORIGINS`: Comma-separated frontend URLs (e.g., `http://localhost:5173,https://your-app.pages.dev`). Trailing slashes are stripped automatically.
 - `ALLOWED_ORIGIN_REGEX`: Optional regex for preview deployment URLs (e.g., `https://.*\.pages\.dev`).
 
