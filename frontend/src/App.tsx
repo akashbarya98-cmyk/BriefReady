@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BriefWorkspace } from "./components/BriefWorkspace";
 import { Header, type BackendHealthState } from "./components/Header";
 import { RequestIntake } from "./components/RequestIntake";
 import { analyzeRequest, ApiError, checkHealth } from "./lib/api";
 import { clearSession, loadSession, saveSession } from "./lib/storage";
 import type { BriefDocument } from "./types/brief";
+
+const MAX_HEALTH_RETRIES = 3;
+const RETRY_DELAY_MS = 5000;
 
 export function App() {
   const [initialSession] = useState(() => loadSession());
@@ -24,29 +27,48 @@ export function App() {
   });
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
 
-  const refreshHealth = useCallback(async () => {
-    setHealth({ status: "checking", isSlow: false });
+  const clearRetryTimer = () => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  };
+
+  const refreshHealth = useCallback((attempt = 0) => {
+    clearRetryTimer();
+    setHealth({ status: "checking", isSlow: attempt > 0 });
+
     const slowTimer = window.setTimeout(() => {
       setHealth((prev) =>
         prev.status === "checking" ? { status: "checking", isSlow: true } : prev
       );
     }, 2500);
 
-    try {
-      const data = await checkHealth(10000);
-      setHealth({ status: "connected", data });
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Unable to reach backend API";
-      setHealth({ status: "offline", message });
-    } finally {
-      window.clearTimeout(slowTimer);
-    }
+    void checkHealth(8000)
+      .then((data) => {
+        window.clearTimeout(slowTimer);
+        setHealth({ status: "connected", data });
+      })
+      .catch((err) => {
+        window.clearTimeout(slowTimer);
+        if (attempt < MAX_HEALTH_RETRIES) {
+          setHealth({ status: "checking", isSlow: true });
+          retryTimerRef.current = window.setTimeout(() => {
+            refreshHealth(attempt + 1);
+          }, RETRY_DELAY_MS);
+          return;
+        }
+        const message =
+          err instanceof Error ? err.message : "Unable to reach backend API";
+        setHealth({ status: "offline", message });
+      });
   }, []);
 
   useEffect(() => {
-    void refreshHealth();
+    refreshHealth(0);
+    return () => clearRetryTimer();
   }, [refreshHealth]);
 
   useEffect(() => {
@@ -97,7 +119,7 @@ export function App() {
         health={health}
         hasActiveBrief={activeBrief !== null}
         onResetBrief={handleResetBrief}
-        onRetryHealth={() => void refreshHealth()}
+        onRetryHealth={() => refreshHealth(0)}
       />
 
       <main className="flex-1">
@@ -117,6 +139,12 @@ export function App() {
           />
         )}
       </main>
+
+      <footer className="border-t border-slate-200 bg-white py-3.5 px-4 text-center text-xs text-slate-500">
+        BriefReady MVP · Local-first browser storage · AI analysis runs only
+        after explicit consent · Backend provenance verification is
+        authoritative.
+      </footer>
     </div>
   );
 }

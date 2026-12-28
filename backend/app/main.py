@@ -1,7 +1,13 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from app.config import ALLOWED_ORIGINS, GEMINI_MODEL, is_gemini_configured
+from app.config import (
+    ALLOWED_ORIGINS,
+    ALLOWED_ORIGIN_REGEX,
+    GEMINI_MODEL,
+    is_gemini_configured,
+)
 from app.schemas import (
     AnalyzeRequest,
     AnalyzeResponse,
@@ -17,10 +23,29 @@ app = FastAPI(title="BriefReady API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=ALLOWED_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "An unexpected internal error occurred. Please try again."},
+    )
+
+
+@app.get("/")
+def get_root() -> dict[str, str]:
+    return {
+        "service": "BriefReady API",
+        "status": "ok",
+        "health": "/health",
+        "docs": "/docs",
+    }
 
 
 @app.get("/health", response_model=HealthResponse)

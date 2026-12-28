@@ -44,7 +44,7 @@ export function RequestIntake({
 
     const step1 = window.setTimeout(() => setStepIndex(1), 900);
     const step2 = window.setTimeout(() => setStepIndex(2), 2600);
-    const slowTimer = window.setTimeout(() => setShowColdStartNote(true), 5000);
+    const slowTimer = window.setTimeout(() => setShowColdStartNote(true), 6000);
 
     return () => {
       window.clearTimeout(step1);
@@ -212,8 +212,8 @@ export function RequestIntake({
               <div className="flex items-center gap-1.5 text-xs text-blue-800">
                 <Clock className="h-3.5 w-3.5 shrink-0" />
                 <span>
-                  Still working — if the backend was idle, it may take a few extra
-                  seconds to wake up.
+                  First request may take 20–40 seconds while the free backend
+                  server wakes up...
                 </span>
               </div>
             )}

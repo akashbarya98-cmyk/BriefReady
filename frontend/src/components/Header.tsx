@@ -53,8 +53,18 @@ export function Header({
 
         <div className="flex flex-wrap items-center gap-2.5">
           {health.status === "checking" && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-500" />
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
+                health.isSlow
+                  ? "border-amber-200 bg-amber-50 text-amber-900"
+                  : "border-slate-200 bg-slate-50 text-slate-600"
+              }`}
+            >
+              <Loader2
+                className={`h-3.5 w-3.5 animate-spin ${
+                  health.isSlow ? "text-amber-600" : "text-slate-500"
+                }`}
+              />
               {health.isSlow ? "Waking up backend..." : "Checking backend..."}
             </span>
           )}
@@ -85,7 +95,7 @@ export function Header({
               className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-medium text-rose-800 hover:bg-rose-100 transition-colors"
             >
               <WifiOff className="h-3.5 w-3.5 text-rose-600" />
-              Offline — Retry
+              Backend Offline — Retry
             </button>
           )}
 

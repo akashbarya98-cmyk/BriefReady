@@ -94,7 +94,7 @@ export async function analyzeRequest(
       Accept: "application/json",
     },
     body: JSON.stringify(payload),
-    timeoutMs: 60000,
+    timeoutMs: 90000,
   });
 }
 
@@ -108,6 +108,6 @@ export async function updateBrief(
       Accept: "application/json",
     },
     body: JSON.stringify(payload),
-    timeoutMs: 60000,
+    timeoutMs: 90000,
   });
 }
