@@ -172,23 +172,27 @@ STRICT RULES:
    - Whenever you mark a requirement or deliverable as "client_confirmed", you MUST set "source_answer_id" to the exact ID of the attested client answer and copy an exact verbatim "evidence_quote" character-for-character from that answer's "answer_text".
    - Never emit "freelancer_proposed" on any new or AI-updated item.
    - Never invent missing facts, budgets, timelines, or technical details, and remain strictly vendor/stack neutral unless a vendor is named in the original request or an attested answer.
-2. Resolving Gaps:
+2. Resolving Gaps & Contradictions:
    - Resolve "missing_decisions" (set provenance="client_confirmed", "source_answer_id", and "resolution_note") ONLY when directly answered by an attested client answer; leave anything still unanswered as "to_be_confirmed".
    - Set "resolved": true on "ambiguous_phrases" ONLY when directly clarified by an attested client answer; otherwise keep "resolved": false.
+   - CONTRADICTION AUDIT TRAIL: When an attested answer resolves a contradiction from the original request, mark the newly chosen decision as "client_confirmed" (status="confirmed") with its quote from the attested answer, and do NOT rewrite superseded "client_stated" items into fake quotes — keep any superseded original "client_stated" item clearly marked status="unclear" with its original quote intact.
 3. Stability & New Items:
    - Keep existing item IDs stable where items correspond to previous items.
    - Add clean new requirements, deliverables, or non-repetitive follow-up questions only when attested answers introduce new confirmed scope or expose a new gap.
 """
 
 
-def _is_fallback_eligible(exc: genai_errors.APIError) -> tuple[bool, bool]:
-    """Return (should_fallback, is_quota_error) for an APIError."""
+def _classify_api_error(exc: genai_errors.APIError) -> tuple[bool, str]:
+    """Return (should_fallback, category) where category is 'quota', 'unavailable', 'not_found', or 'other'."""
     code = getattr(exc, "code", None)
     upper_msg = str(exc).upper()
-    is_quota = code == 429 or "RESOURCE_EXHAUSTED" in upper_msg
-    is_not_found = code == 404 or "NOT_FOUND" in upper_msg
-    is_overloaded = code in (500, 503) or "UNAVAILABLE" in upper_msg
-    return (is_quota or is_not_found or is_overloaded), is_quota
+    if code == 429 or "RESOURCE_EXHAUSTED" in upper_msg:
+        return True, "quota"
+    if code in (500, 503) or "UNAVAILABLE" in upper_msg:
+        return True, "unavailable"
+    if code == 404 or "NOT_FOUND" in upper_msg:
+        return True, "not_found"
+    return False, "other"
 
 
 def _call_gemini_structured(
@@ -196,7 +200,7 @@ def _call_gemini_structured(
     system_instruction: str,
     response_schema: type[T],
 ) -> T:
-    """Call Gemini structured output with automatic model-chain fallback."""
+    """Call Gemini structured output with automatic model-chain fallback and failure hardening."""
     if not is_gemini_configured():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -206,7 +210,8 @@ def _call_gemini_structured(
     client = genai.Client(api_key=GEMINI_API_KEY)
     model_chain = get_model_chain()
     saw_quota_error = False
-    response = None
+    saw_unavailable_error = False
+    saw_malformed_error = False
 
     for model_name in model_chain:
         try:
@@ -220,16 +225,18 @@ def _call_gemini_structured(
                     temperature=0.2,
                 ),
             )
-            break
         except genai_errors.APIError as exc:
             code = getattr(exc, "code", None)
-            should_fallback, is_quota = _is_fallback_eligible(exc)
-            if is_quota:
+            should_fallback, category = _classify_api_error(exc)
+            if category == "quota":
                 saw_quota_error = True
+            elif category == "unavailable":
+                saw_unavailable_error = True
             if should_fallback:
                 logger.warning(
-                    "Gemini model '%s' unavailable (status=%s); falling back to next model.",
+                    "Gemini model '%s' unavailable (%s, status=%s); falling back to next model.",
                     model_name,
+                    category,
                     code or "unknown",
                 )
                 continue
@@ -237,41 +244,56 @@ def _call_gemini_structured(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Gemini API request failed (status {code or 'unknown'}).",
             ) from exc
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Failed to communicate with Gemini API.",
-            ) from exc
-
-    if response is None:
-        if saw_quota_error:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="AI analysis quota is temporarily busy across available models. Please wait a moment and try again.",
+        except Exception:
+            saw_unavailable_error = True
+            logger.warning(
+                "Gemini model '%s' raised a connection/transport error; falling back to next model.",
+                model_name,
             )
+            continue
+
+        parsed = getattr(response, "parsed", None)
+        if isinstance(parsed, response_schema):
+            return parsed
+
+        raw_text = getattr(response, "text", None)
+        if not raw_text:
+            saw_malformed_error = True
+            logger.warning(
+                "Gemini model '%s' returned an empty response; falling back to next model.",
+                model_name,
+            )
+            continue
+
+        try:
+            return response_schema.model_validate_json(raw_text)
+        except (ValidationError, json.JSONDecodeError, ValueError):
+            saw_malformed_error = True
+            logger.warning(
+                "Gemini model '%s' returned malformed/schema-invalid JSON; falling back to next model.",
+                model_name,
+            )
+            continue
+
+    if saw_quota_error:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="All configured Gemini models failed to respond. Please try again.",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="AI analysis quota is temporarily busy across available models. Please wait a moment and try again.",
         )
-
-    parsed = getattr(response, "parsed", None)
-    if isinstance(parsed, response_schema):
-        return parsed
-
-    raw_text = getattr(response, "text", None)
-    if not raw_text:
+    if saw_unavailable_error:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Gemini API returned an empty response.",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI analysis service is temporarily unavailable. Please try again in a moment.",
         )
-
-    try:
-        return response_schema.model_validate_json(raw_text)
-    except (ValidationError, json.JSONDecodeError) as exc:
+    if saw_malformed_error:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Gemini API returned invalid structured JSON.",
-        ) from exc
+            detail="AI returned an invalid structured response. Please retry your analysis.",
+        )
+    raise HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail="All configured Gemini models failed to respond. Please try again.",
+    )
 
 
 def generate_analysis_draft(original_request: str) -> LLMAnalysisDraft:

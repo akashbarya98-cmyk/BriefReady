@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -42,6 +42,7 @@ export function ClientAnswersPanel({
   const [isUpdating, setIsUpdating] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [changesSummary, setChangesSummary] = useState<string[] | null>(null);
+  const updatingLockRef = useRef(false);
 
   useEffect(() => {
     if (preselectedQuestionId) {
@@ -112,9 +113,10 @@ export function ClientAnswersPanel({
   };
 
   const handleReanalyze = async () => {
-    if (!canReanalyze) {
+    if (!canReanalyze || updatingLockRef.current) {
       return;
     }
+    updatingLockRef.current = true;
     setIsUpdating(true);
     setUpdateError(null);
     try {
@@ -131,6 +133,7 @@ export function ClientAnswersPanel({
         setUpdateError("Failed to re-analyze brief.");
       }
     } finally {
+      updatingLockRef.current = false;
       setIsUpdating(false);
     }
   };

@@ -92,8 +92,9 @@ def verify_quote_in_source(
 ) -> tuple[EvidenceMatchType, str | None]:
     """Deterministically verify whether a quote exists in source_text.
 
-    Note: Substring/normalized matching is a baseline source-grounding check
-    confirming the phrase appears in source_text, NOT proof of semantic correctness.
+    Note: Substring/normalized matching combined with deterministic polarity and
+    hedging checks catches common meaning inversions, while nuanced semantic edge
+    cases still require human review.
     """
     if quote is None or len(quote.strip()) < 2:
         return EvidenceMatchType.none, None
@@ -119,6 +120,81 @@ def verify_quote_in_source(
         return EvidenceMatchType.normalized, stripped
 
     return EvidenceMatchType.none, None
+
+
+_SOURCE_NEGATION_PATTERN = re.compile(
+    r"\b(?:no need for|do not|no|not|without|don't|doesn't|never|exclude|excluding|avoid|except)\b",
+    re.IGNORECASE,
+)
+_CLAIM_NEGATION_PATTERN = re.compile(
+    r"\b(?:no need|no|without|not|exclude|excluding|disable|disabled|omit|none|never|avoid)\b",
+    re.IGNORECASE,
+)
+_HEDGING_PATTERN = re.compile(
+    r"\b(?:if budget allows|if time permits|maybe|possibly|might|optional|perhaps|later)\b",
+    re.IGNORECASE,
+)
+
+
+def _find_quote_span(verified_quote: str, source_text: str) -> tuple[int, int]:
+    idx = source_text.find(verified_quote)
+    if idx != -1:
+        return idx, idx + len(verified_quote)
+    lower_idx = source_text.lower().find(verified_quote.lower())
+    if lower_idx != -1:
+        return lower_idx, lower_idx + len(verified_quote)
+    return 0, 0
+
+
+def check_quote_context(
+    verified_quote: str,
+    source_text: str,
+    claim_text: str,
+) -> tuple[bool, bool, Optional[str]]:
+    """Inspect local prefix/suffix around a matched quote for polarity inversion or hedging.
+
+    Returns (polarity_ok, is_hedged, reason).
+    Deterministic polarity/hedging checks catch common meaning inversions, while
+    complex semantic edge cases still require human review.
+    """
+    start, end = _find_quote_span(verified_quote, source_text)
+    raw_prefix = source_text[max(0, start - 45) : start]
+    prefix = re.split(r"[.!?;,]|\b(?:and|but)\b", raw_prefix, flags=re.IGNORECASE)[-1]
+    raw_suffix = source_text[end : min(len(source_text), end + 30)]
+    suffix = re.split(r"[.!?;,]|\b(?:and|but)\b", raw_suffix, flags=re.IGNORECASE)[0]
+
+    source_prefix_negated = bool(_SOURCE_NEGATION_PATTERN.search(prefix))
+    quote_itself_negated = bool(_SOURCE_NEGATION_PATTERN.search(verified_quote))
+    source_negated = source_prefix_negated or quote_itself_negated
+    claim_negated = bool(_CLAIM_NEGATION_PATTERN.search(claim_text))
+
+    if source_negated and not claim_negated:
+        return (
+            False,
+            False,
+            "Context polarity mismatch: source text negates or excludes this phrase, "
+            "so substring match was rejected.",
+        )
+
+    if not source_negated and claim_negated and not quote_itself_negated:
+        return (
+            False,
+            False,
+            "Context polarity mismatch: claim introduces a negation or exclusion not "
+            "present in the source quote.",
+        )
+
+    is_hedged = bool(_HEDGING_PATTERN.search(prefix)) or bool(
+        _HEDGING_PATTERN.search(suffix)
+    )
+    if is_hedged:
+        return (
+            True,
+            True,
+            "Source uses tentative/optional wording; kept as unclear pending confirmation.",
+        )
+
+    return True, False, None
 
 
 def _resolve_verified_client_status(draft_status: Optional[RequirementStatus]) -> RequirementStatus:
@@ -204,21 +280,44 @@ def enforce_analysis_authority(
                 req.evidence_quote, original_request
             )
             if match_type != EvidenceMatchType.none and verified_quote is not None:
-                verified_requirements.append(
-                    RequirementItem(
-                        id=req_id,
-                        title=req.title,
-                        description=req.description,
-                        category=req.category,
-                        provenance=ProvenanceStatus.client_stated,
-                        status=_resolve_verified_client_status(
-                            getattr(req, "status", None)
-                        ),
-                        evidence_quote=verified_quote,
-                        evidence_match_type=match_type,
-                        downgrade_reason=None,
-                    )
+                polarity_ok, is_hedged, context_reason = check_quote_context(
+                    verified_quote,
+                    original_request,
+                    f"{req.title} {req.description}",
                 )
+                if polarity_ok:
+                    resolved_status = (
+                        RequirementStatus.unclear
+                        if is_hedged
+                        else _resolve_verified_client_status(getattr(req, "status", None))
+                    )
+                    verified_requirements.append(
+                        RequirementItem(
+                            id=req_id,
+                            title=req.title,
+                            description=req.description,
+                            category=req.category,
+                            provenance=ProvenanceStatus.client_stated,
+                            status=resolved_status,
+                            evidence_quote=verified_quote,
+                            evidence_match_type=match_type,
+                            downgrade_reason=context_reason if is_hedged else None,
+                        )
+                    )
+                else:
+                    verified_requirements.append(
+                        RequirementItem(
+                            id=req_id,
+                            title=req.title,
+                            description=req.description,
+                            category=req.category,
+                            provenance=ProvenanceStatus.ai_suggestion,
+                            status=RequirementStatus.unclear,
+                            evidence_quote=None,
+                            evidence_match_type=EvidenceMatchType.none,
+                            downgrade_reason=context_reason,
+                        )
+                    )
             else:
                 verified_requirements.append(
                     RequirementItem(
@@ -313,18 +412,24 @@ def enforce_analysis_authority(
                 deliv.evidence_quote, original_request
             )
             if match_type != EvidenceMatchType.none and verified_quote is not None:
-                verified_deliverables.append(
-                    DeliverableItem(
-                        id=del_id,
-                        title=deliv.title,
-                        description=deliv.description,
-                        provenance=ProvenanceStatus.client_stated,
-                        evidence_quote=verified_quote,
-                        included=True,
-                        is_manually_edited=False,
-                    )
+                polarity_ok, _is_hedged, _reason = check_quote_context(
+                    verified_quote,
+                    original_request,
+                    f"{deliv.title} {deliv.description}",
                 )
-                continue
+                if polarity_ok:
+                    verified_deliverables.append(
+                        DeliverableItem(
+                            id=del_id,
+                            title=deliv.title,
+                            description=deliv.description,
+                            provenance=ProvenanceStatus.client_stated,
+                            evidence_quote=verified_quote,
+                            included=True,
+                            is_manually_edited=False,
+                        )
+                    )
+                    continue
 
         verified_deliverables.append(
             DeliverableItem(
@@ -505,24 +610,52 @@ def enforce_update_authority(
                     req.evidence_quote, ans.answer_text
                 )
                 if match_type != EvidenceMatchType.none and verified_quote is not None:
+                    polarity_ok, is_hedged, context_reason = check_quote_context(
+                        verified_quote,
+                        ans.answer_text,
+                        f"{req.title} {req.description}",
+                    )
+                    if polarity_ok:
+                        resolved_status = (
+                            RequirementStatus.unclear
+                            if is_hedged
+                            else _resolve_verified_client_status(
+                                getattr(req, "status", None)
+                            )
+                        )
+                        updated_reqs.append(
+                            RequirementItem(
+                                id=req_id,
+                                title=req.title,
+                                description=req.description,
+                                category=req.category,
+                                provenance=ProvenanceStatus.client_confirmed,
+                                status=resolved_status,
+                                evidence_quote=verified_quote,
+                                evidence_match_type=EvidenceMatchType.attested_answer,
+                                attestation_note=(
+                                    f"Attested by freelancer ({ans.source_channel}, "
+                                    f"{ans.attested_at[:10]})"
+                                ),
+                                source_answer_id=ans.id,
+                                downgrade_reason=context_reason if is_hedged else None,
+                            )
+                        )
+                        continue
+                    downgraded_count += 1
                     updated_reqs.append(
                         RequirementItem(
                             id=req_id,
                             title=req.title,
                             description=req.description,
                             category=req.category,
-                            provenance=ProvenanceStatus.client_confirmed,
-                            status=_resolve_verified_client_status(
-                                getattr(req, "status", None)
-                            ),
-                            evidence_quote=verified_quote,
-                            evidence_match_type=EvidenceMatchType.attested_answer,
-                            attestation_note=(
-                                f"Attested by freelancer ({ans.source_channel}, "
-                                f"{ans.attested_at[:10]})"
-                            ),
-                            source_answer_id=ans.id,
-                            downgrade_reason=None,
+                            provenance=ProvenanceStatus.ai_suggestion,
+                            status=RequirementStatus.unclear,
+                            evidence_quote=None,
+                            evidence_match_type=EvidenceMatchType.none,
+                            attestation_note=None,
+                            source_answer_id=None,
+                            downgrade_reason=context_reason,
                         )
                     )
                     continue
@@ -551,21 +684,45 @@ def enforce_update_authority(
                 req.evidence_quote, original_request
             )
             if match_type != EvidenceMatchType.none and verified_quote is not None:
-                updated_reqs.append(
-                    RequirementItem(
-                        id=req_id,
-                        title=req.title,
-                        description=req.description,
-                        category=req.category,
-                        provenance=ProvenanceStatus.client_stated,
-                        status=_resolve_verified_client_status(
-                            getattr(req, "status", None)
-                        ),
-                        evidence_quote=verified_quote,
-                        evidence_match_type=match_type,
-                        downgrade_reason=None,
-                    )
+                polarity_ok, is_hedged, context_reason = check_quote_context(
+                    verified_quote,
+                    original_request,
+                    f"{req.title} {req.description}",
                 )
+                if polarity_ok:
+                    resolved_status = (
+                        RequirementStatus.unclear
+                        if is_hedged
+                        else _resolve_verified_client_status(getattr(req, "status", None))
+                    )
+                    updated_reqs.append(
+                        RequirementItem(
+                            id=req_id,
+                            title=req.title,
+                            description=req.description,
+                            category=req.category,
+                            provenance=ProvenanceStatus.client_stated,
+                            status=resolved_status,
+                            evidence_quote=verified_quote,
+                            evidence_match_type=match_type,
+                            downgrade_reason=context_reason if is_hedged else None,
+                        )
+                    )
+                else:
+                    downgraded_count += 1
+                    updated_reqs.append(
+                        RequirementItem(
+                            id=req_id,
+                            title=req.title,
+                            description=req.description,
+                            category=req.category,
+                            provenance=ProvenanceStatus.ai_suggestion,
+                            status=RequirementStatus.unclear,
+                            evidence_quote=None,
+                            evidence_match_type=EvidenceMatchType.none,
+                            downgrade_reason=context_reason,
+                        )
+                    )
             else:
                 downgraded_count += 1
                 updated_reqs.append(
@@ -748,36 +905,48 @@ def enforce_update_authority(
                     deliv.evidence_quote, ans.answer_text
                 )
                 if match_type != EvidenceMatchType.none and verified_quote is not None:
-                    updated_deliverables.append(
-                        DeliverableItem(
-                            id=del_id,
-                            title=deliv.title,
-                            description=deliv.description,
-                            provenance=ProvenanceStatus.client_confirmed,
-                            evidence_quote=verified_quote,
-                            included=True,
-                            is_manually_edited=False,
-                        )
+                    polarity_ok, _is_hedged, _reason = check_quote_context(
+                        verified_quote,
+                        ans.answer_text,
+                        f"{deliv.title} {deliv.description}",
                     )
-                    continue
+                    if polarity_ok:
+                        updated_deliverables.append(
+                            DeliverableItem(
+                                id=del_id,
+                                title=deliv.title,
+                                description=deliv.description,
+                                provenance=ProvenanceStatus.client_confirmed,
+                                evidence_quote=verified_quote,
+                                included=True,
+                                is_manually_edited=False,
+                            )
+                        )
+                        continue
             downgraded_count += 1
         elif raw_prov == ProvenanceStatus.client_stated:
             match_type, verified_quote = verify_quote_in_source(
                 deliv.evidence_quote, original_request
             )
             if match_type != EvidenceMatchType.none and verified_quote is not None:
-                updated_deliverables.append(
-                    DeliverableItem(
-                        id=del_id,
-                        title=deliv.title,
-                        description=deliv.description,
-                        provenance=ProvenanceStatus.client_stated,
-                        evidence_quote=verified_quote,
-                        included=True,
-                        is_manually_edited=False,
-                    )
+                polarity_ok, _is_hedged, _reason = check_quote_context(
+                    verified_quote,
+                    original_request,
+                    f"{deliv.title} {deliv.description}",
                 )
-                continue
+                if polarity_ok:
+                    updated_deliverables.append(
+                        DeliverableItem(
+                            id=del_id,
+                            title=deliv.title,
+                            description=deliv.description,
+                            provenance=ProvenanceStatus.client_stated,
+                            evidence_quote=verified_quote,
+                            included=True,
+                            is_manually_edited=False,
+                        )
+                    )
+                    continue
             downgraded_count += 1
         elif raw_prov == ProvenanceStatus.freelancer_proposed:
             downgraded_count += 1
