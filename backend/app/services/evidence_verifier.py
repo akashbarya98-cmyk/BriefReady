@@ -121,6 +121,13 @@ def verify_quote_in_source(
     return EvidenceMatchType.none, None
 
 
+def _resolve_verified_client_status(draft_status: Optional[RequirementStatus]) -> RequirementStatus:
+    """Allow LLM to flag a verified client statement as unclear (e.g., contradictions)."""
+    if draft_status == RequirementStatus.unclear:
+        return RequirementStatus.unclear
+    return RequirementStatus.confirmed
+
+
 def _status_for_provenance(provenance: ProvenanceStatus) -> RequirementStatus:
     if provenance in (ProvenanceStatus.client_stated, ProvenanceStatus.client_confirmed):
         return RequirementStatus.confirmed
@@ -204,7 +211,9 @@ def enforce_analysis_authority(
                         description=req.description,
                         category=req.category,
                         provenance=ProvenanceStatus.client_stated,
-                        status=RequirementStatus.confirmed,
+                        status=_resolve_verified_client_status(
+                            getattr(req, "status", None)
+                        ),
                         evidence_quote=verified_quote,
                         evidence_match_type=match_type,
                         downgrade_reason=None,
@@ -503,7 +512,9 @@ def enforce_update_authority(
                             description=req.description,
                             category=req.category,
                             provenance=ProvenanceStatus.client_confirmed,
-                            status=RequirementStatus.confirmed,
+                            status=_resolve_verified_client_status(
+                                getattr(req, "status", None)
+                            ),
                             evidence_quote=verified_quote,
                             evidence_match_type=EvidenceMatchType.attested_answer,
                             attestation_note=(
@@ -547,7 +558,9 @@ def enforce_update_authority(
                         description=req.description,
                         category=req.category,
                         provenance=ProvenanceStatus.client_stated,
-                        status=RequirementStatus.confirmed,
+                        status=_resolve_verified_client_status(
+                            getattr(req, "status", None)
+                        ),
                         evidence_quote=verified_quote,
                         evidence_match_type=match_type,
                         downgrade_reason=None,

@@ -16,6 +16,7 @@ from app.schemas import (
     PriorityLevel,
     ProvenanceStatus,
     RequirementCategory,
+    RequirementStatus,
 )
 
 T = TypeVar("T", bound=BaseModel)
@@ -26,6 +27,7 @@ class LLMRequirementDraft(BaseModel):
     description: str
     category: RequirementCategory
     provenance: ProvenanceStatus
+    status: Optional[RequirementStatus] = None
     evidence_quote: Optional[str] = None
 
 
@@ -72,6 +74,7 @@ class LLMUpdateRequirementDraft(BaseModel):
     description: str
     category: RequirementCategory
     provenance: ProvenanceStatus
+    status: Optional[RequirementStatus] = None
     evidence_quote: Optional[str] = None
     source_answer_id: Optional[str] = None
 
@@ -129,15 +132,17 @@ _SYSTEM_INSTRUCTION = """You are a senior freelance web & software scoping analy
 Your job is to turn a raw, unstructured client request into a structured, factual scoping draft.
 
 STRICT RULES:
-1. Requirements:
-   - Mark a requirement as "client_stated" ONLY if it is explicitly backed by the client's text, and provide an exact verbatim "evidence_quote" copied character-for-character from the client request.
+1. Requirements & Contradictions:
+   - Mark a requirement as "client_stated" ONLY if it is explicitly backed by the client's text, and provide an exact verbatim "evidence_quote" copied character-for-character (never paraphrased) from the client request.
    - Never assign "client_confirmed" or "freelancer_proposed".
    - NEVER classify an AI inference as "client_stated" just because it is technically reasonable (e.g., inferring user accounts, databases, auth, or hosting when unmentioned).
-   - If you recommend a helpful standard requirement not stated by the client, mark its provenance as "ai_suggestion" with evidence_quote = null.
+   - If you recommend a helpful standard requirement not stated by the client, mark its provenance as "ai_suggestion" with status="unclear" and evidence_quote = null.
+   - CONTRADICTORY REQUIREMENTS: If the client's request contains conflicting statements (e.g., "no login and no database" alongside "sign into personal accounts", or "enterprise-grade" alongside "$300 / 3 days"), NEVER silently resolve the conflict or drop either side. Preserve BOTH conflicting requirements as "client_stated" with their exact verbatim "evidence_quote"s AND explicitly set status="unclear" on both conflicting requirements, surface the conflict in "ambiguous_phrases" and "missing_decisions", and prioritize "high"-impact conflict-resolution questions.
 2. Never fabricate details & 4-Category Separation:
    - Do NOT invent pages, copywriting ownership, hosting, domain, branding assets, third-party integrations, budgets, or deadlines.
-   - Unspecified essentials (missing details like accounts, saving data, due dates, design, timeline, budget) go ONLY into "missing_decisions" with impact ("high", "medium", or "low") — NOT into "ambiguous_phrases".
-   - Clear explicit requirements go into "requirements" as "client_stated" with verbatim "evidence_quote".
+   - For DETAILED requests, NEVER ask in "missing_decisions" or "questions" for facts already explicitly stated in the request (such as budget, deadline, page list, or copy ownership when already provided).
+   - Unspecified essentials (missing details like accounts, saving data, due dates, design, timeline, budget when unstated) go ONLY into "missing_decisions" with impact ("high", "medium", or "low") — NOT into "ambiguous_phrases".
+   - Clear non-conflicting explicit requirements go into "requirements" as "client_stated" with status="confirmed" and verbatim "evidence_quote".
 3. Ambiguous phrases (focused short spans only):
    - Quote ONLY focused, short ambiguous substrings directly character-for-character from the client request — NEVER quote an entire sentence when only one phrase is ambiguous.
    - Classify each item's "ambiguity_type" accurately:
