@@ -9,6 +9,7 @@ from app.schemas import (
     UpdateBriefRequest,
     UpdateBriefResponse,
 )
+from app.services.analyze_pipeline import run_analyze_pipeline
 
 app = FastAPI(title="BriefReady API")
 
@@ -33,10 +34,7 @@ def get_health() -> HealthResponse:
 
 @app.post("/analyze", response_model=AnalyzeResponse)
 def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Not implemented yet",
-    )
+    return run_analyze_pipeline(payload)
 
 
 @app.post("/update", response_model=UpdateBriefResponse)
