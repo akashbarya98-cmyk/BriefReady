@@ -28,6 +28,7 @@ export function App() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
   const retryTimerRef = useRef<number | null>(null);
+  const analyzingLockRef = useRef(false);
 
   const clearRetryTimer = () => {
     if (retryTimerRef.current !== null) {
@@ -83,6 +84,10 @@ export function App() {
     originalRequest: string,
     aiConsentGranted: boolean
   ) => {
+    if (analyzingLockRef.current) {
+      return;
+    }
+    analyzingLockRef.current = true;
     setIsAnalyzing(true);
     setAnalyzeError(null);
     try {
@@ -101,6 +106,7 @@ export function App() {
         setAnalyzeError("An unexpected error occurred during analysis.");
       }
     } finally {
+      analyzingLockRef.current = false;
       setIsAnalyzing(false);
     }
   };

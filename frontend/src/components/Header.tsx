@@ -1,11 +1,8 @@
 import { useState } from "react";
 import {
   AlertTriangle,
-  CheckCircle2,
   FileText,
-  Loader2,
   Plus,
-  WifiOff,
 } from "lucide-react";
 import type { HealthResponse } from "../types/brief";
 
@@ -54,25 +51,22 @@ export function Header({
         <div className="flex flex-wrap items-center gap-2.5">
           {health.status === "checking" && (
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
+              title={
                 health.isSlow
-                  ? "border-amber-200 bg-amber-50 text-amber-900"
-                  : "border-slate-200 bg-slate-50 text-slate-600"
-              }`}
+                  ? "Waking up backend..."
+                  : "Checking backend connection..."
+              }
+              className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-900"
             >
-              <Loader2
-                className={`h-3.5 w-3.5 animate-spin ${
-                  health.isSlow ? "text-amber-600" : "text-slate-500"
-                }`}
-              />
-              {health.isSlow ? "Waking up backend..." : "Checking backend..."}
+              <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse" />
+              Connecting
             </span>
           )}
 
           {health.status === "connected" && (
             <>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+              <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
                 Connected
               </span>
               {!health.data.gemini_configured && (
@@ -81,7 +75,7 @@ export function Header({
                   className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-900"
                 >
                   <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                  Gemini key missing
+                  Gemini Key Missing
                 </span>
               )}
             </>
@@ -92,10 +86,10 @@ export function Header({
               type="button"
               onClick={onRetryHealth}
               title={health.message}
-              className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-medium text-rose-800 hover:bg-rose-100 transition-colors"
+              className="inline-flex items-center gap-2 rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-medium text-rose-800 hover:bg-rose-100 transition-colors"
             >
-              <WifiOff className="h-3.5 w-3.5 text-rose-600" />
-              Backend Offline — Retry
+              <span className="h-2 w-2 rounded-full bg-rose-500" />
+              Backend Unavailable — Retry
             </button>
           )}
 

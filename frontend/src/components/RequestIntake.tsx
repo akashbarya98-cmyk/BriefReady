@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Loader2,
   RefreshCw,
@@ -32,11 +34,14 @@ export function RequestIntake({
   errorMessage,
 }: RequestIntakeProps) {
   const [consentGranted, setConsentGranted] = useState(false);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
   const [showColdStartNote, setShowColdStartNote] = useState(false);
+  const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     if (!isLoading) {
+      isSubmittingRef.current = false;
       setStepIndex(0);
       setShowColdStartNote(false);
       return;
@@ -60,24 +65,36 @@ export function RequestIntake({
   const alphaCount = (trimmed.match(/[a-zA-Z]/g) ?? []).length;
 
   const isTooShort = trimmedLen > 0 && trimmedLen < 10;
-  const isTooLong = trimmedLen > 10000;
+  const isNearingLimit = charCount >= 9000 && charCount < 10000;
+  const isAtLimit = charCount === 10000;
+  const isTooLong = charCount > 10000 || trimmedLen > 10000;
   const needsAlpha = trimmedLen >= 10 && alphaCount < 3;
-  const isInputValid = trimmedLen >= 10 && trimmedLen <= 10000 && alphaCount >= 3;
+  const isInputValid =
+    trimmedLen >= 10 && charCount <= 10000 && trimmedLen <= 10000 && alphaCount >= 3;
   const canSubmit = isInputValid && consentGranted && !isLoading;
+
+  const triggerAnalyze = async () => {
+    if (!canSubmit || isSubmittingRef.current) {
+      return;
+    }
+    isSubmittingRef.current = true;
+    try {
+      await onAnalyze(draftInput, consentGranted);
+    } finally {
+      isSubmittingRef.current = false;
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canSubmit) {
-      return;
-    }
-    await onAnalyze(draftInput, consentGranted);
+    await triggerAnalyze();
   };
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10">
       <div className="mb-6">
         <h2 className="text-2xl font-bold tracking-tight text-slate-900">
-          Turn a vague client message into a verified project brief
+          Turn vague client requests into clear, evidence-backed project briefs.
         </h2>
         <p className="mt-1.5 text-sm text-slate-600">
           BriefReady separates client-stated facts from ambiguous wording,
@@ -121,7 +138,11 @@ export function RequestIntake({
             </label>
             <span
               className={`text-xs ${
-                isTooLong ? "text-rose-600 font-medium" : "text-slate-500"
+                isTooLong
+                  ? "text-rose-600 font-medium"
+                  : isNearingLimit || isAtLimit
+                    ? "text-amber-700 font-medium"
+                    : "text-slate-500"
               }`}
             >
               {wordCount} {wordCount === 1 ? "word" : "words"} ·{" "}
@@ -151,6 +172,17 @@ export function RequestIntake({
                 Please include meaningful text (at least 3 letters).
               </p>
             )}
+            {isNearingLimit && (
+              <p className="text-xs text-amber-700">
+                Approaching the 10,000 character MVP limit (
+                {(10000 - charCount).toLocaleString()} characters remaining).
+              </p>
+            )}
+            {isAtLimit && (
+              <p className="text-xs text-amber-700">
+                You have reached the 10,000 character MVP limit.
+              </p>
+            )}
             {isTooLong && (
               <p className="text-xs text-rose-600">
                 Request exceeds the 10,000 character MVP limit.
@@ -159,7 +191,7 @@ export function RequestIntake({
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+        <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-2.5">
           <label className="flex items-start gap-3 cursor-pointer">
             <input
               type="checkbox"
@@ -173,12 +205,60 @@ export function RequestIntake({
                 <ShieldCheck className="h-3.5 w-3.5 text-blue-600" />
                 AI Processing Consent:
               </span>
-              I consent to sending this client request text to Google Gemini via
-              the BriefReady backend for analysis. Project data stays in my
-              browser&apos;s localStorage and is never stored in a server
+              Once checked, the original client request is sent to the
+              BriefReady backend and Google Gemini API for structured analysis.
+              Raw client text and your project brief are stored only in your
+              browser&apos;s localStorage and are never written to a server
               database.
             </span>
           </label>
+
+          <div className="pl-7">
+            <button
+              type="button"
+              aria-expanded={privacyOpen}
+              onClick={() => setPrivacyOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 transition-colors"
+            >
+              <span>How is my data handled?</span>
+              {privacyOpen ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+
+            {privacyOpen && (
+              <div className="mt-2 rounded-md border border-slate-200 bg-white p-3 text-xs text-slate-600 space-y-1.5 leading-relaxed">
+                <p>
+                  <strong className="text-slate-800">
+                    1. What leaves the browser:
+                  </strong>{" "}
+                  Only the submitted request text (and later any attested client
+                  answers) is sent over HTTPS to the FastAPI backend and Google
+                  Gemini after you grant explicit consent.
+                </p>
+                <p>
+                  <strong className="text-slate-800">
+                    2. Where your project lives:
+                  </strong>{" "}
+                  Your active brief and edits are saved locally in browser{" "}
+                  <code className="font-mono text-[11px] bg-slate-100 px-1 rounded">
+                    localStorage
+                  </code>{" "}
+                  — there is no server-side database or user account in this
+                  MVP.
+                </p>
+                <p>
+                  <strong className="text-slate-800">
+                    3. Where the Gemini API key lives:
+                  </strong>{" "}
+                  The Gemini API key is stored strictly server-side in backend
+                  environment variables and is never exposed to the browser.
+                </p>
+              </div>
+            )}
+          </div>
         </div>
 
         {errorMessage && (
@@ -192,7 +272,7 @@ export function RequestIntake({
             </div>
             <button
               type="button"
-              onClick={() => void onAnalyze(draftInput, consentGranted)}
+              onClick={() => void triggerAnalyze()}
               disabled={!canSubmit}
               className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50 shrink-0 disabled:opacity-50"
             >
@@ -232,7 +312,7 @@ export function RequestIntake({
             {isLoading ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                Analyzing...
+                Analyzing Request...
               </>
             ) : (
               <>
