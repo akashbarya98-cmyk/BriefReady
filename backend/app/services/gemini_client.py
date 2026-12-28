@@ -1,4 +1,5 @@
 import json
+import time
 from typing import Literal, Optional, TypeVar
 
 from fastapi import HTTPException, status
@@ -172,34 +173,55 @@ def _call_gemini_structured(
             detail="Gemini API is not configured. Set a valid GEMINI_API_KEY in backend/.env.",
         )
 
-    try:
-        client = genai.Client(api_key=GEMINI_API_KEY)
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                response_mime_type="application/json",
-                response_schema=response_schema,
-                temperature=0.2,
-            ),
-        )
-    except genai_errors.APIError as exc:
-        code = getattr(exc, "code", None)
-        if code == 429:
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    last_exc: Exception | None = None
+    response = None
+
+    for attempt in range(3):
+        try:
+            response = client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    response_mime_type="application/json",
+                    response_schema=response_schema,
+                    temperature=0.2,
+                ),
+            )
+            last_exc = None
+            break
+        except genai_errors.APIError as exc:
+            last_exc = exc
+            code = getattr(exc, "code", None)
+            if code in (500, 503) and attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            if code == 429:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Gemini API rate limit exceeded. Please wait and try again.",
+                ) from exc
+            if code == 503:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Gemini model is temporarily experiencing high demand. Please retry in a few seconds.",
+                ) from exc
             raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Gemini API rate limit exceeded. Please wait and try again.",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Gemini API request failed (status {code or 'unknown'}).",
             ) from exc
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Gemini API request failed (status {code or 'unknown'}).",
-        ) from exc
-    except Exception as exc:
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to communicate with Gemini API.",
+            ) from exc
+
+    if response is None and last_exc is not None:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Failed to communicate with Gemini API.",
-        ) from exc
+        ) from last_exc
 
     parsed = getattr(response, "parsed", None)
     if isinstance(parsed, response_schema):
