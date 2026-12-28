@@ -138,32 +138,32 @@ export interface ProvenanceMeta {
 export const PROVENANCE_META: Record<ProvenanceStatus, ProvenanceMeta> = {
   client_stated: {
     label: "Client Stated",
-    description: "Directly stated in the original client request.",
-    badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
+    description: "Verified verbatim or normalized against the original client request.",
+    badgeClass: "bg-emerald-50 text-emerald-800 border-emerald-200",
     dotClass: "bg-emerald-500",
   },
   client_confirmed: {
     label: "Client Confirmed",
-    description: "Confirmed by the client in follow-up answers.",
-    badgeClass: "bg-teal-50 text-teal-700 border-teal-200",
-    dotClass: "bg-teal-500",
+    description: "Verified against a freelancer-attested client answer.",
+    badgeClass: "bg-blue-50 text-blue-800 border-blue-200",
+    dotClass: "bg-blue-500",
   },
   freelancer_proposed: {
     label: "Freelancer Proposed",
     description: "Proposed by the freelancer for client sign-off.",
-    badgeClass: "bg-indigo-50 text-indigo-700 border-indigo-200",
+    badgeClass: "bg-indigo-50 text-indigo-800 border-indigo-200",
     dotClass: "bg-indigo-500",
   },
   ai_suggestion: {
     label: "AI Suggestion",
-    description: "Suggested by AI and awaiting human confirmation.",
-    badgeClass: "bg-violet-50 text-violet-700 border-violet-200",
+    description: "AI-generated suggestion — never treated as client-approved.",
+    badgeClass: "bg-violet-50 text-violet-800 border-violet-200",
     dotClass: "bg-violet-500",
   },
   to_be_confirmed: {
     label: "To be confirmed",
-    description: "Open item that still needs client clarification.",
-    badgeClass: "bg-amber-50 text-amber-700 border-amber-200",
+    description: "Open item that still needs explicit client confirmation.",
+    badgeClass: "bg-amber-50 text-amber-900 border-amber-200",
     dotClass: "bg-amber-500",
   },
 };
