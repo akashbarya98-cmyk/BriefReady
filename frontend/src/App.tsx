@@ -113,6 +113,7 @@ export function App() {
           <BriefWorkspace
             brief={activeBrief}
             validationWarnings={validationWarnings}
+            onUpdateBrief={setActiveBrief}
           />
         )}
       </main>
