@@ -23,12 +23,17 @@ export type EvidenceMatchType =
 
 export type PriorityLevel = "high" | "medium" | "low";
 
+export type RequirementStatus = "confirmed" | "unclear" | "missing";
+
+export type AmbiguityType = "vague_expression" | "ambiguous_requirement";
+
 export interface RequirementItem {
   id: string;
   title: string;
   description: string;
   category: RequirementCategory;
   provenance: ProvenanceStatus;
+  status?: RequirementStatus;
   evidence_quote?: string | null;
   evidence_match_type: EvidenceMatchType;
   attestation_note?: string | null;
@@ -40,6 +45,7 @@ export interface RequirementItem {
 export interface AmbiguousPhrase {
   id: string;
   phrase: string;
+  ambiguity_type?: AmbiguityType;
   reason: string;
   clarification_needed: string;
   resolved: boolean;

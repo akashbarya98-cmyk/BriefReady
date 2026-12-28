@@ -4,6 +4,7 @@ from typing import Literal, Optional, Protocol, Sequence
 from uuid import uuid4
 
 from app.schemas import (
+    AmbiguityType,
     AmbiguousPhrase,
     BriefDocument,
     ClientAnswer,
@@ -14,6 +15,7 @@ from app.schemas import (
     ProvenanceStatus,
     RequirementCategory,
     RequirementItem,
+    RequirementStatus,
     ClarificationQuestion,
 )
 
@@ -34,6 +36,7 @@ class RequirementDraftLike(Protocol):
 
 class AmbiguousPhraseDraftLike(Protocol):
     phrase: str
+    ambiguity_type: AmbiguityType
     reason: str
     clarification_needed: str
 
@@ -87,7 +90,11 @@ def normalize_text(text: str) -> str:
 def verify_quote_in_source(
     quote: str | None, source_text: str
 ) -> tuple[EvidenceMatchType, str | None]:
-    """Deterministically verify whether a quote exists in source_text."""
+    """Deterministically verify whether a quote exists in source_text.
+
+    Note: Substring/normalized matching is a baseline source-grounding check
+    confirming the phrase appears in source_text, NOT proof of semantic correctness.
+    """
     if quote is None or len(quote.strip()) < 2:
         return EvidenceMatchType.none, None
 
@@ -112,6 +119,64 @@ def verify_quote_in_source(
         return EvidenceMatchType.normalized, stripped
 
     return EvidenceMatchType.none, None
+
+
+def _status_for_provenance(provenance: ProvenanceStatus) -> RequirementStatus:
+    if provenance in (ProvenanceStatus.client_stated, ProvenanceStatus.client_confirmed):
+        return RequirementStatus.confirmed
+    if provenance == ProvenanceStatus.to_be_confirmed:
+        return RequirementStatus.missing
+    return RequirementStatus.unclear
+
+
+def _is_focused_ambiguous_span(phrase: str, original_request: str) -> bool:
+    """Reject lazy whole-sentence quotes when original_request has >= 8 words."""
+    source_words = original_request.strip().split()
+    if len(source_words) < 8:
+        return True
+    coverage = len(phrase.strip()) / max(len(original_request.strip()), 1)
+    return coverage <= 0.85
+
+
+_STOPWORDS = frozenset({
+    "the", "a", "an", "is", "are", "was", "were", "be", "to", "of", "and", "or",
+    "in", "on", "for", "with", "do", "you", "your", "what", "which", "how", "will",
+    "can", "should", "would", "need", "needs", "have", "has", "this", "that",
+})
+
+
+def _deduplicate_questions(
+    questions: Sequence[ClarificationQuestion],
+) -> list[ClarificationQuestion]:
+    """Remove near-duplicate questions using normalized text and token Jaccard overlap."""
+    unique: list[ClarificationQuestion] = []
+    seen_norms: set[str] = set()
+    seen_token_sets: list[set[str]] = []
+
+    for q in questions:
+        norm = normalize_text(q.question)
+        if not norm or norm in seen_norms:
+            continue
+
+        tokens = {t for t in norm.split() if t not in _STOPWORDS}
+        is_duplicate = False
+        if tokens:
+            for existing_tokens in seen_token_sets:
+                if not existing_tokens:
+                    continue
+                overlap = len(tokens & existing_tokens) / len(tokens | existing_tokens)
+                if overlap >= 0.75:
+                    is_duplicate = True
+                    break
+
+        if is_duplicate:
+            continue
+
+        seen_norms.add(norm)
+        seen_token_sets.append(tokens)
+        unique.append(q)
+
+    return unique
 
 
 def enforce_analysis_authority(
@@ -139,6 +204,7 @@ def enforce_analysis_authority(
                         description=req.description,
                         category=req.category,
                         provenance=ProvenanceStatus.client_stated,
+                        status=RequirementStatus.confirmed,
                         evidence_quote=verified_quote,
                         evidence_match_type=match_type,
                         downgrade_reason=None,
@@ -152,6 +218,7 @@ def enforce_analysis_authority(
                         description=req.description,
                         category=req.category,
                         provenance=ProvenanceStatus.ai_suggestion,
+                        status=RequirementStatus.unclear,
                         evidence_quote=None,
                         evidence_match_type=EvidenceMatchType.none,
                         downgrade_reason=(
@@ -171,6 +238,7 @@ def enforce_analysis_authority(
                     description=req.description,
                     category=req.category,
                     provenance=ProvenanceStatus.ai_suggestion,
+                    status=RequirementStatus.unclear,
                     evidence_quote=None,
                     evidence_match_type=EvidenceMatchType.none,
                     downgrade_reason=(
@@ -187,6 +255,7 @@ def enforce_analysis_authority(
                     description=req.description,
                     category=req.category,
                     provenance=raw_prov,
+                    status=_status_for_provenance(raw_prov),
                     evidence_quote=None,
                     evidence_match_type=EvidenceMatchType.none,
                     downgrade_reason=None,
@@ -196,11 +265,18 @@ def enforce_analysis_authority(
     verified_ambiguous: list[AmbiguousPhrase] = []
     for amb in draft.ambiguous_phrases:
         match_type, verified_quote = verify_quote_in_source(amb.phrase, original_request)
-        if match_type != EvidenceMatchType.none and verified_quote is not None:
+        if (
+            match_type != EvidenceMatchType.none
+            and verified_quote is not None
+            and _is_focused_ambiguous_span(verified_quote, original_request)
+        ):
             verified_ambiguous.append(
                 AmbiguousPhrase(
                     id=f"amb-{len(verified_ambiguous) + 1}",
                     phrase=verified_quote,
+                    ambiguity_type=getattr(
+                        amb, "ambiguity_type", AmbiguityType.vague_expression
+                    ),
                     reason=amb.reason,
                     clarification_needed=amb.clarification_needed,
                     resolved=False,
@@ -253,8 +329,21 @@ def enforce_analysis_authority(
             )
         )
 
-    sorted_questions_draft = sorted(
-        draft.questions,
+    raw_questions = [
+        ClarificationQuestion(
+            id=f"q-{idx}",
+            question=q.question,
+            why_it_matters=q.why_it_matters,
+            priority=q.priority,
+            priority_rank=idx,
+            related_topic=q.related_topic,
+            answered=False,
+        )
+        for idx, q in enumerate(draft.questions, start=1)
+    ]
+    deduped_questions = _deduplicate_questions(raw_questions)
+    sorted_questions = sorted(
+        deduped_questions,
         key=lambda q: _PRIORITY_ORDER.get(PriorityLevel(q.priority), 99),
     )
     verified_questions: list[ClarificationQuestion] = [
@@ -267,7 +356,7 @@ def enforce_analysis_authority(
             related_topic=q.related_topic,
             answered=False,
         )
-        for rank, q in enumerate(sorted_questions_draft, start=1)
+        for rank, q in enumerate(sorted_questions, start=1)
     ]
 
     return BriefDocument(
@@ -301,6 +390,7 @@ class UpdateRequirementDraftLike(Protocol):
 class UpdateAmbiguousDraftLike(Protocol):
     id: Optional[str]
     phrase: str
+    ambiguity_type: AmbiguityType
     reason: str
     clarification_needed: str
     resolved: bool
@@ -378,11 +468,13 @@ def enforce_update_authority(
 
     downgraded_count = 0
 
-    # 1. Requirements: preserve manual edits and freelancer_proposed items untouched
+    # 1. Requirements: preserve manual edits, freelancer_proposed, and previously client_confirmed items
     preserved_reqs: list[RequirementItem] = [
         r
         for r in current_brief.requirements
-        if r.is_manually_edited or r.provenance == ProvenanceStatus.freelancer_proposed
+        if r.is_manually_edited
+        or r.provenance
+        in (ProvenanceStatus.freelancer_proposed, ProvenanceStatus.client_confirmed)
     ]
     used_req_ids = {r.id for r in preserved_reqs}
     preserved_req_titles = {normalize_text(r.title) for r in preserved_reqs}
@@ -411,6 +503,7 @@ def enforce_update_authority(
                             description=req.description,
                             category=req.category,
                             provenance=ProvenanceStatus.client_confirmed,
+                            status=RequirementStatus.confirmed,
                             evidence_quote=verified_quote,
                             evidence_match_type=EvidenceMatchType.attested_answer,
                             attestation_note=(
@@ -431,6 +524,7 @@ def enforce_update_authority(
                     description=req.description,
                     category=req.category,
                     provenance=ProvenanceStatus.ai_suggestion,
+                    status=RequirementStatus.unclear,
                     evidence_quote=None,
                     evidence_match_type=EvidenceMatchType.none,
                     attestation_note=None,
@@ -453,6 +547,7 @@ def enforce_update_authority(
                         description=req.description,
                         category=req.category,
                         provenance=ProvenanceStatus.client_stated,
+                        status=RequirementStatus.confirmed,
                         evidence_quote=verified_quote,
                         evidence_match_type=match_type,
                         downgrade_reason=None,
@@ -467,6 +562,7 @@ def enforce_update_authority(
                         description=req.description,
                         category=req.category,
                         provenance=ProvenanceStatus.ai_suggestion,
+                        status=RequirementStatus.unclear,
                         evidence_quote=None,
                         evidence_match_type=EvidenceMatchType.none,
                         downgrade_reason=(
@@ -484,6 +580,7 @@ def enforce_update_authority(
                     description=req.description,
                     category=req.category,
                     provenance=ProvenanceStatus.ai_suggestion,
+                    status=RequirementStatus.unclear,
                     evidence_quote=None,
                     evidence_match_type=EvidenceMatchType.none,
                     downgrade_reason=(
@@ -500,6 +597,7 @@ def enforce_update_authority(
                     description=req.description,
                     category=req.category,
                     provenance=raw_prov,
+                    status=_status_for_provenance(raw_prov),
                     evidence_quote=None,
                     evidence_match_type=EvidenceMatchType.none,
                     downgrade_reason=None,
@@ -529,6 +627,7 @@ def enforce_update_authority(
                 AmbiguousPhrase(
                     id=existing_amb.id,
                     phrase=verified_quote,
+                    ambiguity_type=existing_amb.ambiguity_type,
                     reason=existing_amb.reason,
                     clarification_needed=existing_amb.clarification_needed,
                     resolved=is_resolved,
@@ -537,7 +636,11 @@ def enforce_update_authority(
 
     for amb in draft.ambiguous_phrases:
         match_type, verified_quote = verify_quote_in_source(amb.phrase, original_request)
-        if match_type != EvidenceMatchType.none and verified_quote is not None:
+        if (
+            match_type != EvidenceMatchType.none
+            and verified_quote is not None
+            and _is_focused_ambiguous_span(verified_quote, original_request)
+        ):
             norm_phrase = normalize_text(verified_quote)
             if norm_phrase in seen_amb_norms:
                 continue
@@ -547,15 +650,20 @@ def enforce_update_authority(
                 AmbiguousPhrase(
                     id=amb_id,
                     phrase=verified_quote,
+                    ambiguity_type=getattr(
+                        amb, "ambiguity_type", AmbiguityType.vague_expression
+                    ),
                     reason=amb.reason,
                     clarification_needed=amb.clarification_needed,
                     resolved=bool(attested_map) and amb.resolved,
                 )
             )
 
-    # 3. Missing decisions: preserve freelancer_proposed, verify client_confirmed
+    # 3. Missing decisions: preserve freelancer_proposed and client_confirmed
     preserved_decs: list[MissingDecision] = [
-        d for d in current_brief.missing_decisions if d.provenance == "freelancer_proposed"
+        d
+        for d in current_brief.missing_decisions
+        if d.provenance in ("freelancer_proposed", "client_confirmed")
     ]
     used_dec_ids = {d.id for d in preserved_decs}
     preserved_dec_topics = {normalize_text(d.topic) for d in preserved_decs}
@@ -595,11 +703,13 @@ def enforce_update_authority(
                 )
             )
 
-    # 4. Deliverables: preserve manual edits and freelancer_proposed items untouched
+    # 4. Deliverables: preserve manual edits, freelancer_proposed, and client_confirmed items
     preserved_delivs: list[DeliverableItem] = [
         d
         for d in current_brief.deliverables
-        if d.is_manually_edited or d.provenance == ProvenanceStatus.freelancer_proposed
+        if d.is_manually_edited
+        or d.provenance
+        in (ProvenanceStatus.freelancer_proposed, ProvenanceStatus.client_confirmed)
     ]
     used_del_ids = {d.id for d in preserved_delivs}
     preserved_del_titles = {normalize_text(d.title) for d in preserved_delivs}
@@ -710,8 +820,9 @@ def enforce_update_authority(
             )
         )
 
+    deduped_questions = _deduplicate_questions(combined_questions)
     sorted_questions = sorted(
-        combined_questions,
+        deduped_questions,
         key=lambda q: (1 if q.answered else 0, _PRIORITY_ORDER.get(q.priority, 99)),
     )
     ranked_questions = [

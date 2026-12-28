@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.config import GEMINI_API_KEY, GEMINI_MODEL, is_gemini_configured
 from app.schemas import (
+    AmbiguityType,
     BriefDocument,
     ClientAnswer,
     PriorityLevel,
@@ -30,6 +31,7 @@ class LLMRequirementDraft(BaseModel):
 
 class LLMAmbiguousPhraseDraft(BaseModel):
     phrase: str
+    ambiguity_type: AmbiguityType = AmbiguityType.vague_expression
     reason: str
     clarification_needed: str
 
@@ -77,6 +79,7 @@ class LLMUpdateRequirementDraft(BaseModel):
 class LLMUpdateAmbiguousDraft(BaseModel):
     id: Optional[str] = None
     phrase: str
+    ambiguity_type: AmbiguityType = AmbiguityType.vague_expression
     reason: str
     clarification_needed: str
     resolved: bool = False
@@ -129,16 +132,26 @@ STRICT RULES:
 1. Requirements:
    - Mark a requirement as "client_stated" ONLY if it is explicitly backed by the client's text, and provide an exact verbatim "evidence_quote" copied character-for-character from the client request.
    - Never assign "client_confirmed" or "freelancer_proposed".
+   - NEVER classify an AI inference as "client_stated" just because it is technically reasonable (e.g., inferring user accounts, databases, auth, or hosting when unmentioned).
    - If you recommend a helpful standard requirement not stated by the client, mark its provenance as "ai_suggestion" with evidence_quote = null.
-2. Never fabricate details:
+2. Never fabricate details & 4-Category Separation:
    - Do NOT invent pages, copywriting ownership, hosting, domain, branding assets, third-party integrations, budgets, or deadlines.
-   - Put unspecified project essentials into "missing_decisions" with impact ("high", "medium", or "low").
-3. Ambiguous phrases:
-   - Quote vague or subjective phrases directly character-for-character from the client request (e.g., "modern", "as soon as possible", "simple", "user-friendly") in "ambiguous_phrases", explaining why they create scope risk and what clarification is needed.
+   - Unspecified essentials (missing details like accounts, saving data, due dates, design, timeline, budget) go ONLY into "missing_decisions" with impact ("high", "medium", or "low") — NOT into "ambiguous_phrases".
+   - Clear explicit requirements go into "requirements" as "client_stated" with verbatim "evidence_quote".
+3. Ambiguous phrases (focused short spans only):
+   - Quote ONLY focused, short ambiguous substrings directly character-for-character from the client request — NEVER quote an entire sentence when only one phrase is ambiguous.
+   - Classify each item's "ambiguity_type" accurately:
+     * "vague_expression": subjective words/phrases like "simple", "modern", "quickly", "as soon as possible", "reasonable".
+     * "ambiguous_requirement": phrases with multiple possible technical or product interpretations (e.g., "our AI", "to-do list", "book sessions", "pay online").
+   - Explain why the phrase creates scope risk ("reason") and the specific decision/question needed to resolve it ("clarification_needed").
 4. Deliverables:
-   - Provide a practical deliverables checklist. Mark deliverables explicitly requested by the client as "client_stated" with a verbatim "evidence_quote", and recommended standard/scoping deliverables as "ai_suggestion" with evidence_quote = null.
-5. Clarification questions:
-   - Generate 5 to 8 concise, high-impact questions for the freelancer to send to the client, each with "why_it_matters", "priority" ("high", "medium", or "low"), and "related_topic".
+   - Mark ONLY deliverables explicitly requested by the client as "client_stated" with a verbatim "evidence_quote".
+   - Mark reasonable optional or recommended deliverables as "ai_suggestion" with evidence_quote = null.
+   - STRICT RULE: Do NOT automatically add implementation/ops commitments (source-code handover, hosting/domain configuration, CI/CD, database setup, or third-party AI API integration) as "client_stated" commitments unless explicitly requested by the client.
+5. Clarification questions (Vendor-Neutral & Non-Repetitive):
+   - Generate 5 to 8 concise, non-overlapping, high-impact questions that map directly to actual missing decisions or ambiguous phrases in this specific request.
+   - Prioritize accurately ("high", "medium", or "low") with a clear "why_it_matters" explanation and "related_topic".
+   - STRICT VENDOR/STACK NEUTRALITY RULE: Never assume or mention any specific vendor, framework, database, auth provider, payment gateway, or hosting/cloud provider (e.g., React, Supabase, Firebase, Stripe, AWS, OpenAI, Vercel) unless the client explicitly named it in the request.
 6. Title & Summary:
    - Keep "project_title" concise.
    - Keep "project_summary" strictly factual to what was stated, explicitly noting key gaps rather than inventing them.
@@ -151,13 +164,13 @@ STRICT RULES:
    - Use ONLY facts from the immutable "original_request" (for "client_stated" items) and the provided attested "client_answers" (for "client_confirmed" items).
    - Whenever you mark a requirement or deliverable as "client_confirmed", you MUST set "source_answer_id" to the exact ID of the attested client answer and copy an exact verbatim "evidence_quote" character-for-character from that answer's "answer_text".
    - Never emit "freelancer_proposed" on any new or AI-updated item.
-   - Never invent missing facts, budgets, timelines, or technical details.
+   - Never invent missing facts, budgets, timelines, or technical details, and remain strictly vendor/stack neutral unless a vendor is named in the original request or an attested answer.
 2. Resolving Gaps:
    - Resolve "missing_decisions" (set provenance="client_confirmed", "source_answer_id", and "resolution_note") ONLY when directly answered by an attested client answer; leave anything still unanswered as "to_be_confirmed".
    - Set "resolved": true on "ambiguous_phrases" ONLY when directly clarified by an attested client answer; otherwise keep "resolved": false.
 3. Stability & New Items:
    - Keep existing item IDs stable where items correspond to previous items.
-   - Add clean new requirements, deliverables, or follow-up questions only when attested answers introduce new confirmed scope or expose a new gap.
+   - Add clean new requirements, deliverables, or non-repetitive follow-up questions only when attested answers introduce new confirmed scope or expose a new gap.
 """
 
 

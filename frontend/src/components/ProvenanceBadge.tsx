@@ -60,7 +60,8 @@ export function ProvenanceLegend() {
         Provenance Legend
       </h3>
       <p className="mt-1 text-xs text-slate-500">
-        Every scope item is tagged by who verified it.
+        Every scope item is tagged by who verified it. Substring/normalized
+        matching is a baseline source check, not proof of semantic correctness.
       </p>
       <ul className="mt-3 space-y-2">
         {PROVENANCE_ORDER.map((status) => {

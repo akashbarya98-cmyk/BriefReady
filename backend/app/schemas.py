@@ -36,12 +36,24 @@ class PriorityLevel(str, Enum):
     low = "low"
 
 
+class RequirementStatus(str, Enum):
+    confirmed = "confirmed"
+    unclear = "unclear"
+    missing = "missing"
+
+
+class AmbiguityType(str, Enum):
+    vague_expression = "vague_expression"
+    ambiguous_requirement = "ambiguous_requirement"
+
+
 class RequirementItem(BaseModel):
     id: str
     title: str
     description: str
     category: RequirementCategory
     provenance: ProvenanceStatus
+    status: RequirementStatus = RequirementStatus.confirmed
     evidence_quote: Optional[str] = None
     evidence_match_type: EvidenceMatchType = EvidenceMatchType.none
     attestation_note: Optional[str] = None
@@ -53,6 +65,7 @@ class RequirementItem(BaseModel):
 class AmbiguousPhrase(BaseModel):
     id: str
     phrase: str
+    ambiguity_type: AmbiguityType = AmbiguityType.vague_expression
     reason: str
     clarification_needed: str
     resolved: bool = False

@@ -148,6 +148,16 @@ export function formatDeliverablesChecklist(brief: BriefDocument): string {
     (d) => d.provenance === "to_be_confirmed"
   );
 
+  const clientBacked = included.filter(
+    (d) => d.provenance === "client_stated" || d.provenance === "client_confirmed"
+  );
+  const freelancerProposed = included.filter(
+    (d) => d.provenance === "freelancer_proposed"
+  );
+  const aiSuggested = included.filter(
+    (d) => d.provenance === "ai_suggestion" || d.provenance === "to_be_confirmed"
+  );
+
   const lines: string[] = [];
   lines.push(`# Deliverables Checklist — ${brief.project_title}`);
   lines.push("");
@@ -155,16 +165,25 @@ export function formatDeliverablesChecklist(brief: BriefDocument): string {
   if (included.length === 0) {
     lines.push("_No deliverables currently included._");
   } else {
-    for (const deliv of included) {
-      const provLabel = PROVENANCE_META[deliv.provenance].label;
-      lines.push(
-        `- [ ] **${deliv.title}** [${provLabel}] — ${deliv.description}`
-      );
+    const groups = [
+      { title: "Client-Stated & Confirmed Deliverables", items: clientBacked },
+      { title: "Freelancer-Proposed Deliverables", items: freelancerProposed },
+      { title: "AI-Suggested Deliverables", items: aiSuggested },
+    ];
+    for (const group of groups) {
+      if (group.items.length === 0) continue;
+      lines.push(`## ${group.title}`);
+      for (const deliv of group.items) {
+        const provLabel = PROVENANCE_META[deliv.provenance].label;
+        lines.push(
+          `- [ ] **${deliv.title}** [${provLabel}] — ${deliv.description}`
+        );
+      }
+      lines.push("");
     }
   }
 
   if (openDecisions.length > 0) {
-    lines.push("");
     lines.push(
       `> Note: ${openDecisions.length} open decision(s) marked "To be confirmed" may affect final deliverables (${openDecisions
         .map((d) => d.topic)
@@ -172,7 +191,7 @@ export function formatDeliverablesChecklist(brief: BriefDocument): string {
     );
   }
 
-  return lines.join("\n");
+  return lines.join("\n").trimEnd();
 }
 
 export function formatClientQuestions(brief: BriefDocument): string {

@@ -83,7 +83,8 @@ export function OriginalRequestPanel({
 
         <p className="mt-2 text-[11px] text-slate-500">
           Hover or click any quoted requirement, ambiguous phrase, or deliverable
-          on the right to highlight its source text here.
+          on the right to highlight its source text. Substring matching is a
+          baseline source check, not proof of semantic correctness.
         </p>
 
         <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 gap-2.5 text-xs">
