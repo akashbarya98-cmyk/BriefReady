@@ -1,7 +1,9 @@
 # BriefReady — Define the scope before you build.
 
-> **Live Demo:** _[Add your deployed Cloudflare Pages / Vercel URL here]_  
-> **Backend API:** _[Add your deployed Render URL here]_
+> **Team SingleThread — Live Production Links**  
+> **Live App:** https://briefready-2pg.pages.dev  
+> **Live API Health:** https://briefready-dgg9.onrender.com/health  
+> **Repository:** https://github.com/akashbarya98-cmyk/BriefReady
 
 BriefReady is an AI-powered requirement clarification platform for freelance web developers. It turns vague, unstructured client messages into evidence-backed project briefs with strict provenance tracking, flagged ambiguous wording, explicit missing decisions, and prioritized clarification questions.
 
