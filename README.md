@@ -1,9 +1,11 @@
 # BriefReady — Define the scope before you build.
 
-> **Team SingleThread — Live Production Links**  
-> **Live App:** https://briefready-2pg.pages.dev  
-> **Live API Health:** https://briefready-dgg9.onrender.com/health  
-> **Repository:** https://github.com/akashbarya98-cmyk/BriefReady
+> **Team SingleThread (Akash Ahirwar — Individual Participant)**  
+> **Live Deployed App (Frontend):** https://briefready-2pg.pages.dev  
+> **Live Backend API Health:** https://briefready-dgg9.onrender.com/health  
+> **GitHub Repository:** https://github.com/akashbarya98-cmyk/BriefReady  
+>
+> _Note: The backend is hosted on Render's free tier and may take ~45–60 seconds to wake up after 15 minutes of inactivity._
 
 BriefReady is an AI-powered requirement clarification platform for freelance web developers. It turns vague, unstructured client messages into evidence-backed project briefs with strict provenance tracking, flagged ambiguous wording, explicit missing decisions, and prioritized clarification questions.
 
@@ -21,13 +23,38 @@ BriefReady is an AI-powered requirement clarification platform for freelance web
 
 ---
 
+## Round 2 Completed Capabilities
+
+- **Consent-Gated Intake & Presets:** Explicit AI processing consent checkbox, expandable data-handling disclosure, live character/word validation (10–10,000 chars), and one-click sample client presets.
+- **Side-by-Side Immutable Request:** Sticky verbatim `original_request` panel with hover/click `<mark>` quote highlighting.
+- **Backend-Authoritative Provenance & Resolution Status Badges:** Deterministic Python enforcement of `ProvenanceStatus` (`Client Stated`, `Client Confirmed`, `Freelancer Proposed`, `AI Suggestion`, `To be confirmed`) and `RequirementStatus` (`Confirmed`, `Unclear`, `Missing`).
+- **Deterministic Quote + Polarity/Hedging Verification:** Verbatim/normalized substring verification with local context checks that reject negation/exclusion inversions and keep hedged/optional wording `Unclear`.
+- **Ambiguity Taxonomy:** Focused-span ambiguity detection distinguishing `Vague Expression` vs `Ambiguous Requirement`.
+- **Explicit `To be confirmed` Missing Decisions:** Unspecified scope essentials surfaced explicitly with impact levels (`High`, `Medium`, `Low`).
+- **Contradiction Preservation:** Conflicting client statements are preserved side-by-side with `Unclear` status rather than silently resolved.
+- **Impact-Ranked Questions:** Deduplicated, vendor-neutral clarification questions sorted `High` -> `Medium` -> `Low` with `priority_rank`.
+- **Grouped Editable Deliverables:** Deliverables grouped into Client-Stated & Confirmed, Freelancer-Proposed, and AI-Suggested checklists with inline editing and include toggles.
+- **Manual Attested Answers (`POST /update`):** Freelancer-attested client replies upgrade verified scope to `Client Confirmed` while preserving manual edits, `Freelancer Proposed`, and previously confirmed items.
+- **One-Click Copy & Local Persistence:** Copy Full Brief, Deliverables Checklist, or Client Questions in one click; auto-saved in browser `localStorage`.
+- **Graceful Error Handling & AI Model Fallback Chain:** Automatic fallback across `gemini-3.5-flash` -> `gemini-3.5-flash-lite` -> `gemini-3.8-flash-lite` on `429`/`404`/`503` errors, plus cold-start UI feedback.
+
+---
+
+## Planned Round 3 Improvements
+
+1. **Intelligent Contradiction Detection & Resolution**
+2. **Reusable Project Templates & Category-Aware Analysis**
+3. **Brief Version History & Change-Impact Tracking**
+
+---
+
 ## Core Provenance Rules
 
 Every requirement and deliverable carries a strict provenance badge enforced by the Python backend:
 
 | Provenance | Meaning | Authority Rule |
 | :--- | :--- | :--- |
-| **Client Stated** | Explicitly stated in the original client request | Must pass verbatim or normalized substring verification against `original_request`; otherwise auto-downgraded to `AI Suggestion`. |
+| **Client Stated** | Explicitly stated in the original client request | Must pass verbatim or normalized substring + polarity verification against `original_request`; otherwise auto-downgraded to `AI Suggestion`. |
 | **Client Confirmed** | Confirmed by the client in follow-up replies | Earned only via `POST /update` when verified against a freelancer-attested `ClientAnswer`. |
 | **Freelancer Proposed** | Added or adopted by the freelancer | Set only by user action in the UI; preserved untouched across AI re-analysis. |
 | **AI Suggestion** | Recommended by Gemini, not client-approved | Default for AI recommendations and any downgraded unverified claims. |
@@ -37,7 +64,8 @@ Every requirement and deliverable carries a strict provenance badge enforced by 
 
 ## Tech Stack
 
-- **Backend:** Python, FastAPI, Pydantic v2, `google-genai` (`gemini-2.5-flash`), `pytest`
+- **Backend:** Python 3.11, FastAPI, Pydantic v2, `google-genai`, `pytest`
+- **AI Model Fallback Chain:** `gemini-3.5-flash` -> `gemini-3.5-flash-lite` -> `gemini-3.8-flash-lite`
 - **Frontend:** React 18, TypeScript, Vite, Tailwind CSS v3, `lucide-react`
 - **Persistence:** Local-first browser `localStorage` (no server database, no login required)
 
@@ -48,13 +76,13 @@ Every requirement and deliverable carries a strict provenance badge enforced by 
 ```text
 ├── backend/
 │   ├── app/
-│   │   ├── config.py                  # Env loading, CORS normalization, Gemini key check
+│   │   ├── config.py                  # Env loading, CORS normalization, model fallback chain
 │   │   ├── schemas.py                 # Strict Pydantic v2 contracts
 │   │   ├── main.py                    # FastAPI app, CORS, /health, /analyze, /update
 │   │   └── services/
 │   │       ├── input_validator.py     # Consent gate, bounds, non-blocking warnings
-│   │       ├── gemini_client.py       # Structured JSON Gemini calls
-│   │       ├── evidence_verifier.py   # Deterministic quote verification & provenance authority
+│   │       ├── gemini_client.py       # Structured JSON Gemini calls with model fallback
+│   │       ├── evidence_verifier.py   # Deterministic quote, polarity/hedging & provenance authority
 │   │       ├── analyze_pipeline.py    # POST /analyze orchestration
 │   │       └── update_pipeline.py     # POST /update attested re-analysis orchestration
 │   └── tests/                         # Unit & endpoint test suite
@@ -116,8 +144,8 @@ npm run build
 ### Backend (`backend/.env`)
 - `GEMINI_API_KEY`: Google Gemini API key from Google AI Studio.
 - `GEMINI_MODEL`: Primary model ID (default: `gemini-3.5-flash`).
-- `GEMINI_FALLBACK_MODELS`: Comma-separated fallback model IDs tried automatically on `429`/`404`/`503` errors (default: `gemini-3.5-flash-lite,gemini-2.5-flash-lite`).
-- `ALLOWED_ORIGINS`: Comma-separated frontend URLs (e.g., `http://localhost:5173,https://your-app.pages.dev`). Trailing slashes are stripped automatically.
+- `GEMINI_FALLBACK_MODELS`: Comma-separated fallback model IDs tried automatically on `429`/`404`/`503` errors (configured in production as `gemini-3.5-flash-lite,gemini-3.8-flash-lite`).
+- `ALLOWED_ORIGINS`: Comma-separated frontend URLs (e.g., `http://localhost:5173,https://briefready-2pg.pages.dev`). Trailing slashes are stripped automatically.
 - `ALLOWED_ORIGIN_REGEX`: Optional regex for preview deployment URLs (e.g., `https://.*\.pages\.dev`).
 
 ### Frontend (`frontend/.env`)
@@ -132,7 +160,7 @@ npm run build
 2. Build command: `pip install -r requirements.txt`
 3. Start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
 4. Health check path: `/health`
-5. Set environment variables: `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-2.5-flash`, and `ALLOWED_ORIGINS` (your deployed frontend URL).
+5. Set environment variables: `PYTHON_VERSION=3.11.11`, `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash`, `GEMINI_FALLBACK_MODELS`, and `ALLOWED_ORIGINS` (your deployed frontend URL).
 
 ### Frontend on Cloudflare Pages
 1. Connect this repository in Cloudflare Pages with root directory `frontend`.
